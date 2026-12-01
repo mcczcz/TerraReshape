@@ -1,0 +1,120 @@
+#pragma once
+
+#include "Config/Config.h"
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <string_view>
+
+namespace terra_reshape::worldgen {
+
+enum class Landform : uint8_t {
+    Vanilla,
+    Hills,
+    Plateau,
+    Alpine,
+    Karst,
+    Basin,
+    Cuesta,
+    Folded,
+    Volcano,
+    Butte,
+    Rift,
+    Count
+};
+
+inline constexpr size_t kLandformCount = static_cast<size_t>(Landform::Count);
+
+// 每种地貌在某点的混合权重，和为 1。
+using LandformWeights = std::array<float, kLandformCount>;
+
+// 单个分区格子的个体特征，由格子 hash 决定；同类地貌的不同分区因此各不相同。
+struct LandformTraits {
+    float    amplitude = 1.0f; // 振幅倍率
+    float    scale     = 1.0f; // 水平尺度倍率
+    float    angle     = 0.0f; // 主走向（弧度），用于单面山、褶皱、鼓丘等有方向的地貌
+    uint32_t variant   = 0;    // 子类型选择
+    uint64_t seed      = 0;    // 该格子独立的噪声种子
+};
+
+// 软 Voronoi 中对某点有贡献的一个格子。
+struct SoftCell {
+    uint32_t hash   = 0;
+    float    weight = 0.0f;
+    double   px     = 0.0; // 扭曲后的特征点坐标，单位为方块
+    double   pz     = 0.0;
+};
+
+inline constexpr size_t kMaxSoftCells = 6;
+
+struct SoftVoronoi {
+    std::array<SoftCell, kMaxSoftCells> cells{};
+    size_t                              count = 0;
+    double                              x = 0.0, z = 0.0; // 与特征点同坐标系的查询位置
+};
+
+struct LandformCell {
+    Landform       kind   = Landform::Vanilla;
+    float          weight = 0.0f;
+    LandformTraits traits{};
+    double         localX = 0.0, localZ = 0.0; // 相对分区中心的塑形坐标
+};
+
+struct LandformSample {
+    // 每个分区最多附带一个原版亲和度失配时的伴生地貌。
+    std::array<LandformCell, 2 * kMaxSoftCells> cells{};
+    size_t                                     count = 0;
+    LandformWeights                            weights{}; // 按种类汇总，供诊断与峡谷等全局量使用
+};
+
+// 分区及其子区在某点的塑形结果，已计入混合权重和离散要素的出现判定。
+struct LandformShape {
+    float offsetDelta = 0.0f; // 连续高度增量，offset 单位下 1 格 = 1/128
+    float featureDelta = 0.0f; // 离散峰体高度，重叠时取最高值
+    float rugged      = 0.0f; // [0, 1]，越高越崎岖（降低 factor）
+    float flatten     = 0.0f; // [0, 1]，越高越平整（提高 factor、压低 jag）
+    float jagSignal   = 0.0f; // [0, 1]，额外 jag，最终乘 jaggednessBoost
+    float volcanic    = 0.0f; // [0, 1]，火山锥覆盖度，供地表材质使用
+    float crater      = 0.0f; // [0, 1]，火口内部程度，1 为火口中心
+    float canyon      = 0.0f; // [0, 1]，台地子区的峡谷强度
+    float glacier     = 0.0f; // 冰舌覆盖度
+    float badlands    = 0.0f; // 劣地冲沟子区权重
+    float moraine     = 0.0f;
+};
+
+// 通用软 Voronoi：先域扭曲再取邻近格子，权重在截断处连续衰减到 0，最多保留 kMaxSoftCells 个。
+[[nodiscard]] SoftVoronoi sampleSoftVoronoi(
+    double   worldX,
+    double   worldZ,
+    uint64_t seed,
+    double   cellSize,
+    double   blendWidth
+) noexcept;
+
+// 地貌分区采样：按方块坐标返回各贡献格子及其个体特征。horizontalScale 即 continentScale。
+[[nodiscard]] LandformSample sampleLandforms(
+    int                   worldBlockX,
+    int                   worldBlockZ,
+    uint64_t              worldSeed,
+    LandformConfig const& cfg,
+    float                 horizontalScale
+) noexcept;
+
+// 原版地形亲和度：按原版 offset 把部分权重转给伴生地貌。
+void applyTerrainAffinity(LandformSample& sample, float vanillaOffset, LandformConfig const& cfg) noexcept;
+
+// wx / wz 为已缩放、已域扭曲的坐标；presence 为分区在该点的权重。
+[[nodiscard]] LandformShape evaluateLandform(
+    LandformCell const&   cell,
+    double                wx,
+    double                wz,
+    float                 presence,
+    uint64_t              worldSeed,
+    float                 horizontalScale,
+    LandformConfig const& cfg
+) noexcept;
+
+[[nodiscard]] Landform         dominantLandform(LandformWeights const& weights) noexcept;
+[[nodiscard]] std::string_view landformName(Landform kind) noexcept;
+
+} // namespace terra_reshape::worldgen

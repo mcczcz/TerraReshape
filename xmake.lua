@@ -24,7 +24,7 @@ option("target_type")
     set_values("server", "client")
 option_end()
 
-target("my-mod") 
+target("TerraReshape")
     add_rules("@levibuildscript/linkrule")
     add_rules("@levibuildscript/modpacker")
     if is_plat("windows") then

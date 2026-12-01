@@ -1,13 +1,13 @@
 {
   "format_version": 3,
   "format_uuid": "289f771f-2c9a-4d73-9f3f-8492495a924d",
-  "tooth": "github.com/LiteLDev/levilamina-mod-template",
+  "tooth": "github.com/mcczcz/TerraReshape",
   "version": "0.0.0",
   "info": {
-    "name": "My Mod",
-    "description": "Description of my mod",
-    "tags": ["platform:levilamina", "type:mod"],
-    "avatar_url": "https://example.com/my-mod/avatar.png"
+    "name": "TerraReshape",
+    "description": "Vanilla+ & Grand Terrain Reshape Mod for LeviLamina (Overworld, Caves, Nether, The End)",
+    "tags": ["platform:levilamina", "type:mod", "worldgen"],
+    "avatar_url": ""
   },
   "variants": [
     {
@@ -20,13 +20,13 @@
         {
           "type": "zip",
           "urls": [
-            "https://{{tooth}}/releases/download/v{{version}}/levilamina-mod-template-server-windows-x64.zip"
+            "https://{{tooth}}/releases/download/v{{version}}/TerraReshape-server-windows-x64.zip"
           ],
           "placements": [
             {
               "type": "dir",
-              "src": "my-mod/",
-              "dest": "mods/my-mod/"
+              "src": "TerraReshape/",
+              "dest": "mods/TerraReshape/"
             }
           ]
         }
@@ -54,13 +54,13 @@
         {
           "type": "zip",
           "urls": [
-            "https://{{tooth}}/releases/download/v{{version}}/levilamina-mod-template-client-windows-x64.zip"
+            "https://{{tooth}}/releases/download/v{{version}}/TerraReshape-client-windows-x64.zip"
           ],
           "placements": [
             {
               "type": "dir",
-              "src": "my-mod/",
-              "dest": "mods/my-mod/"
+              "src": "TerraReshape/",
+              "dest": "mods/TerraReshape/"
             }
           ]
         }

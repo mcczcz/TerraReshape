@@ -1,0 +1,38 @@
+#pragma once
+
+#include "Config/Config.h"
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <string_view>
+
+namespace terra_reshape::worldgen {
+
+enum class CoastStyle : uint8_t { Vanilla, Cliffs, Stacks, Fjord, Seamount, VolcanicIsland, Atoll, Trench, Count };
+
+inline constexpr size_t kCoastStyleCount = static_cast<size_t>(CoastStyle::Count);
+
+using CoastWeights = std::array<float, kCoastStyleCount>;
+
+struct CoastShape {
+    float        offsetDelta = 0.0f; // 叠加到 offset 的增量：海崖抬升、海蚀柱与小岛、峡湾两岸抬升
+    float        carveY      = 0.0f; // 峡湾谷底目标高度（方块）
+    float        carveMix    = 0.0f; // [0, 1]，向 carveY 下切的程度
+    float        rugged      = 0.0f; // [0, 1]，降低 factor 让岸壁更破碎
+    CoastWeights weights{};
+};
+
+// 海岸与深海独立分区，在大陆架处交叠过渡。
+[[nodiscard]] CoastShape evaluateCoast(
+    int                worldBlockX,
+    int                worldBlockZ,
+    uint64_t           worldSeed,
+    float              vanillaOffset,
+    CoastConfig const& cfg,
+    OceanConfig const& ocean,
+    float              horizontalScale
+) noexcept;
+
+[[nodiscard]] std::string_view coastStyleName(CoastStyle style) noexcept;
+
+} // namespace terra_reshape::worldgen

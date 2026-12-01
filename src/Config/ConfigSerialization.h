@@ -18,8 +18,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
-#include <utility> 
-
+#include <utility>
 
 namespace nlohmann {
 
@@ -38,11 +37,8 @@ struct adl_serializer<ll::io::LogLevel> {
 };
 
 template <typename T>
-    requires(my_mod::is_reflectable<T>::value && std::is_aggregate_v<T>)
+    requires(terra_reshape::is_reflectable<T>::value && std::is_aggregate_v<T>)
 struct adl_serializer<T> {
-    /**
-     * @brief 将聚合类型 T 序列化为 JSON 对象。
-     */
     static void to_json(json& j, const T& value) {
         j                          = json::object();
         constexpr auto field_count = boost::pfr::tuple_size_v<T>;
@@ -51,9 +47,6 @@ struct adl_serializer<T> {
         }(std::make_index_sequence<field_count>{});
     }
 
-    /**
-     * @brief 从 JSON 对象反序列化为聚合类型 T。
-     */
     static void from_json(const json& j, T& value) {
         const T        default_value{};
         constexpr auto field_count = boost::pfr::tuple_size_v<T>;

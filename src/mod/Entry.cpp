@@ -1,11 +1,19 @@
 #include "mod/Entry.h"
 
 #include "Config/ConfigManager.h"
+#include "Core/HookResolver.h"
+#include "Core/WorldContext.h"
+#include "Debug/TerrainDebugCmd.h"
 #include "I18n/I18n.h"
+#include "WorldGen/End/EndOverhaul.h"
+#include "WorldGen/Nether/NetherOverhaul.h"
+#include "WorldGen/Overworld/CaveOverhaul.h"
+#include "WorldGen/Overworld/MacroTerrain.h"
+#include "WorldGen/TerrainDecoration.h"
 #include "ll/api/mod/RegisterHelper.h"
 #include <filesystem>
 
-namespace my_mod {
+namespace terra_reshape {
 ll::io::Logger& logger = Entry::getInstance().getSelf().getLogger();
 Config&         config = ConfigManager::getInstance().get();
 
@@ -39,6 +47,8 @@ bool Entry::load() {
         return false;
     }
     I18n::getInstance().setLanguage(config.language);
+    // 生成器在模组 enable 前构造，提前绑定两条高度路径共用的原版噪声。
+    core::registerWorldContextHooks();
 
     logger.info(tr("mod.loaded"));
     return true;
@@ -46,6 +56,13 @@ bool Entry::load() {
 
 bool Entry::enable() {
     getSelf().getLogger().debug("Enabling...");
+    core::logSignatureDiagnostics();
+    worldgen::registerOverworldMacroHooks();
+    worldgen::registerOverworldCaveHooks();
+    worldgen::registerNetherHooks();
+    worldgen::registerEndHooks();
+    worldgen::registerTerrainDecorationHook();
+    debug::registerTerrainCommands();
 
     logger.info(tr("mod.enabled"));
     return true;
@@ -53,14 +70,21 @@ bool Entry::enable() {
 
 bool Entry::disable() {
     getSelf().getLogger().debug("Disabling...");
+    debug::unregisterTerrainCommands();
+    worldgen::unregisterTerrainDecorationHook();
+    worldgen::unregisterEndHooks();
+    worldgen::unregisterNetherHooks();
+    worldgen::unregisterOverworldCaveHooks();
+    worldgen::unregisterOverworldMacroHooks();
     logger.info(tr("mod.unloaded"));
     return true;
 }
 
 bool Entry::unload() {
+    core::unregisterWorldContextHooks();
     getSelf().getLogger().debug("Unloading...");
     return true;
 }
 
-LL_REGISTER_MOD(my_mod::Entry, my_mod::Entry::getInstance());
-} // namespace my_mod
+LL_REGISTER_MOD(terra_reshape::Entry, terra_reshape::Entry::getInstance());
+} // namespace terra_reshape

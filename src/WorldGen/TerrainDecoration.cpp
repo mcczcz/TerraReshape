@@ -1,0 +1,812 @@
+#include "WorldGen/TerrainDecoration.h"
+
+#include "Config/Config.h"
+#include "Core/Noise/Noise.h"
+#include "Core/WorldContext.h"
+#include "WorldGen/Overworld/MacroTerrain.h"
+#include "WorldGen/Overworld/Hydrology.h"
+#include "mod/Global.h"
+#include "ll/api/memory/Hook.h"
+#include "mc/world/level/BlockSource.h"
+#include "mc/world/level/ChunkBlockPos.h"
+#include "mc/world/level/block/Block.h"
+#include "mc/world/level/block/registry/BlockTypeRegistry.h"
+#include "mc/world/level/biome/Biome.h"
+#include "mc/world/level/chunk/LevelChunk.h"
+#include "mc/world/level/levelgen/v1/OverworldGeneratorMultinoise.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdlib>
+#include <cstdint>
+#include <initializer_list>
+#include <ranges>
+#include <string_view>
+#include <vector>
+
+namespace terra_reshape::worldgen {
+
+namespace {
+
+// perlin2D 输出近似正态分布的标准差（离线采样测得），用于把百分比换算成噪声阈值。
+constexpr float kPerlinSigma = 0.238f;
+constexpr int   kSeaLevel    = 63;
+
+uint32_t placementRoll(int x, int z, uint64_t worldSeed, uint64_t biomeHash, uint32_t salt) {
+    uint64_t value = static_cast<uint32_t>(x);
+    value = (value << 32) | static_cast<uint32_t>(z);
+    value ^= noise::splitMix64(worldSeed) + biomeHash + salt + 0x9E3779B97F4A7C15ull;
+    value ^= value >> 30;
+    value *= 0xBF58476D1CE4E5B9ull;
+    value ^= value >> 27;
+    value *= 0x94D049BB133111EBull;
+    value ^= value >> 31;
+    return static_cast<uint32_t>(value % 100);
+}
+
+bool containsAny(std::string_view value, std::initializer_list<std::string_view> words) {
+    return std::ranges::any_of(words, [value](std::string_view word) { return value.find(word) != value.npos; });
+}
+
+bool isRockyBiome(std::string_view biomeName) {
+    return containsAny(biomeName, {"mountain", "hills", "peaks", "stony", "meadow", "grove", "windswept"});
+}
+
+// 原版本身就是高地的群系，地表已有雪/裸岩处理；地表材质表只修正被抬高的低地群系。
+bool isHighlandBiome(std::string_view biomeName) {
+    return containsAny(
+        biomeName,
+        {"peaks", "slopes", "grove", "meadow", "cherry", "mountain", "extreme_hills", "windswept", "stony"}
+    );
+}
+
+bool isDryBiome(std::string_view biomeName) {
+    return containsAny(biomeName, {"desert", "badlands", "mesa", "savanna"});
+}
+
+bool allowsGrass(std::string_view biomeName) {
+    return !containsAny(
+        biomeName,
+        {"desert", "badlands", "ocean", "river", "beach", "frozen", "snow", "ice", "nether", "the_end", "mushroom"}
+    );
+}
+
+bool isTreePart(std::string_view blockName) { return containsAny(blockName, {"leaves", "log"}); }
+
+bool isLiquid(std::string_view blockName) { return containsAny(blockName, {"water", "lava"}); }
+
+class BlockSet {
+public:
+    void add(::Block const* block) {
+        if (block) {
+            mTypes.push_back(&block->getBlockType());
+        }
+    }
+
+    [[nodiscard]] bool contains(::Block const& block) const {
+        return std::ranges::find(mTypes, &block.getBlockType()) != mTypes.end();
+    }
+
+private:
+    std::vector<::BlockType const*> mTypes;
+};
+
+[[nodiscard]] ::Block const* findBlock(std::string_view name) {
+    auto&               registry = ::BlockTypeRegistry::get();
+    ::HashedString const hashed{name};
+    if (!registry.lookupByName(hashed, false)) {
+        return nullptr;
+    }
+    return &registry.getDefaultBlockState(hashed, false);
+}
+
+[[nodiscard]] std::vector<::Block const*> findBlocks(std::initializer_list<std::string_view> names) {
+    std::vector<::Block const*> out;
+    for (auto name : names) {
+        if (auto const* block = findBlock(name)) {
+            out.push_back(block);
+        }
+    }
+    return out;
+}
+
+// 地表材质表用到的方块；查不到的方块（版本差异）自动跳过，对应规则退化或停用。
+struct Palette {
+    ::Block const* stone      = nullptr;
+    ::Block const* grassBlock = nullptr;
+    ::Block const* dirt       = nullptr;
+    ::Block const* snow       = nullptr;
+    ::Block const* ice        = nullptr;
+    ::Block const* packedIce  = nullptr;
+    ::Block const* blueIce    = nullptr;
+    ::Block const* duneSand   = nullptr;
+    ::Block const* gravel     = nullptr;
+    ::Block const* clay       = nullptr;
+    ::Block const* water      = nullptr;
+    ::Block const* lava       = nullptr;
+    ::Block const* magma      = nullptr;
+    ::Block const* shortGrass = nullptr;
+    ::Block const* moss = nullptr;
+    ::Block const* mud = nullptr;
+    ::Block const* podzol = nullptr;
+    ::Block const* coarseDirt = nullptr;
+    ::Block const* calcite = nullptr;
+    ::Block const* diorite = nullptr;
+    ::Block const* mossyCobble = nullptr;
+    ::Block const* cobble = nullptr;
+
+    std::vector<::Block const*> strataStone;
+    std::vector<::Block const*> strataDry;
+    std::vector<::Block const*> volcanic;
+    std::vector<::Block const*> scree;
+    std::vector<::Block const*> alpineRock;
+
+    BlockSet ground; // 判定为自然地面（向下扫描到此为止）
+    BlockSet soil;   // 表土：可被雪、碎石、火山岩覆盖
+    BlockSet rock;   // 自然岩石：可被岩层条带替换
+    BlockSet sand;
+    BlockSet frozen;
+};
+
+[[nodiscard]] Palette buildPalette() {
+    Palette p{};
+    p.stone      = findBlock("minecraft:stone");
+    p.grassBlock = findBlock("minecraft:grass_block");
+    p.dirt       = findBlock("minecraft:dirt");
+    p.snow       = findBlock("minecraft:snow");
+    p.ice        = findBlock("minecraft:ice");
+    p.packedIce  = findBlock("minecraft:packed_ice");
+    p.blueIce    = findBlock("minecraft:blue_ice");
+    p.duneSand   = findBlock("minecraft:sand");
+    p.frozen.add(p.ice);
+    p.frozen.add(p.packedIce);
+    p.frozen.add(p.blueIce);
+    p.gravel     = findBlock("minecraft:gravel");
+    p.clay       = findBlock("minecraft:clay");
+    p.water      = findBlock("minecraft:water");
+    p.lava       = findBlock("minecraft:lava");
+    p.magma      = findBlock("minecraft:magma");
+    p.shortGrass = findBlock("minecraft:short_grass");
+    p.moss = findBlock("minecraft:moss_block");
+    p.mud = findBlock("minecraft:mud");
+    p.podzol = findBlock("minecraft:podzol");
+    p.coarseDirt = findBlock("minecraft:coarse_dirt");
+    p.calcite = findBlock("minecraft:calcite");
+    p.diorite = findBlock("minecraft:diorite");
+    p.mossyCobble = findBlock("minecraft:mossy_cobblestone");
+    p.cobble = findBlock("minecraft:cobblestone");
+    if (!p.shortGrass) {
+        p.shortGrass = findBlock("minecraft:tallgrass");
+    }
+
+    p.strataStone = findBlocks(
+        {"minecraft:stone",
+         "minecraft:andesite",
+         "minecraft:tuff",
+         "minecraft:stone",
+         "minecraft:calcite",
+         "minecraft:diorite",
+         "minecraft:granite",
+         "minecraft:stone"}
+    );
+    p.strataDry = findBlocks(
+        {"minecraft:hardened_clay",
+         "minecraft:orange_terracotta",
+         "minecraft:yellow_terracotta",
+         "minecraft:hardened_clay",
+         "minecraft:white_terracotta",
+         "minecraft:red_terracotta",
+         "minecraft:brown_terracotta",
+         "minecraft:light_gray_terracotta"}
+    );
+    p.volcanic   = findBlocks({"minecraft:smooth_basalt", "minecraft:basalt", "minecraft:blackstone", "minecraft:tuff"});
+    p.scree      = findBlocks({"minecraft:gravel", "minecraft:cobblestone", "minecraft:andesite", "minecraft:gravel"});
+    p.alpineRock = findBlocks({"minecraft:stone", "minecraft:andesite", "minecraft:stone", "minecraft:gravel"});
+
+    for (auto name :
+         {"minecraft:grass_block",
+          "minecraft:dirt",
+          "minecraft:coarse_dirt",
+          "minecraft:podzol",
+          "minecraft:mycelium",
+          "minecraft:mud",
+          "minecraft:dirt_with_roots",
+          "minecraft:moss_block",
+          "minecraft:snow",
+          "minecraft:gravel"}) {
+        p.soil.add(findBlock(name));
+    }
+    for (auto name :
+         {"minecraft:stone",
+          "minecraft:andesite",
+          "minecraft:diorite",
+          "minecraft:granite",
+          "minecraft:tuff",
+          "minecraft:calcite",
+          "minecraft:deepslate",
+          "minecraft:sandstone",
+          "minecraft:red_sandstone",
+          "minecraft:clay"}) {
+        p.rock.add(findBlock(name));
+    }
+    for (auto name : {"minecraft:sand", "minecraft:red_sand", "minecraft:sandstone", "minecraft:red_sandstone"}) {
+        p.sand.add(findBlock(name));
+    }
+    for (auto name :
+         {"minecraft:grass_block",
+          "minecraft:dirt",
+          "minecraft:coarse_dirt",
+          "minecraft:podzol",
+          "minecraft:mycelium",
+          "minecraft:mud",
+          "minecraft:dirt_with_roots",
+          "minecraft:moss_block",
+          "minecraft:snow",
+          "minecraft:gravel",
+          "minecraft:stone",
+          "minecraft:andesite",
+          "minecraft:diorite",
+          "minecraft:granite",
+          "minecraft:tuff",
+          "minecraft:calcite",
+          "minecraft:deepslate",
+          "minecraft:sand",
+          "minecraft:red_sand",
+          "minecraft:sandstone",
+          "minecraft:red_sandstone",
+          "minecraft:clay",
+          "minecraft:packed_ice",
+          "minecraft:blue_ice",
+          "minecraft:ice",
+          "minecraft:hardened_clay",
+          "minecraft:orange_terracotta",
+          "minecraft:yellow_terracotta",
+          "minecraft:white_terracotta",
+          "minecraft:red_terracotta",
+          "minecraft:brown_terracotta",
+          "minecraft:light_gray_terracotta",
+          "minecraft:smooth_basalt",
+          "minecraft:basalt",
+          "minecraft:blackstone"}) {
+        p.ground.add(findBlock(name));
+    }
+    return p;
+}
+
+[[nodiscard]] Palette const& palette() {
+    static Palette const instance = buildPalette();
+    return instance;
+}
+
+[[nodiscard]] ::Block const* pickFrom(std::vector<::Block const*> const& list, uint32_t h) {
+    return list.empty() ? nullptr : list[h % list.size()];
+}
+
+struct ColumnInfo {
+    int              y      = 0;
+    int              canopy = 0;
+    bool             valid  = false; // 顶部为自然地面
+    bool             liquid = false;
+    std::string_view biome;
+    uint64_t         biomeHash = 0;
+    LandformSurfaceProbe probe{};
+};
+
+class ChunkDecorator {
+public:
+    ChunkDecorator(::LevelChunk& chunk, ::BlockSource& region, uint64_t seed, OverworldNoises3d const* noises)
+    : mChunk(chunk),
+      mRegion(region),
+      mPal(palette()),
+      mSeed(seed),
+      mNoises(noises),
+      mMinY(chunk.mMin->y),
+      mMinX(chunk.mPosition->x * 16),
+      mMinZ(chunk.mPosition->z * 16),
+      mChunkX(chunk.mPosition->x),
+      mChunkZ(chunk.mPosition->z) {}
+
+    void run() {
+        if (!mPal.stone) {
+            return;
+        }
+        scanColumns();
+        for (int x = 0; x < 16; ++x) {
+            for (int z = 0; z < 16; ++z) {
+                removeHighTrees(x, z);
+                if (fillLake(x, z)) continue;
+                decorateColumn(x, z);
+                placeBoulder(x, z);
+            }
+        }
+        placeWaterfall();
+        placeDunes();
+    }
+
+private:
+    ::LevelChunk&  mChunk;
+    ::BlockSource& mRegion;
+    Palette const& mPal;
+    uint64_t       mSeed;
+    OverworldNoises3d const* mNoises;
+    int            mMinY;
+    int            mMinX;
+    int            mMinZ;
+    int            mChunkX;
+    int            mChunkZ;
+
+    std::array<ColumnInfo, 18 * 18> mCols{};
+
+    [[nodiscard]] static int idx(int x, int z) { return (x + 1) * 18 + z + 1; }
+
+    [[nodiscard]] ColumnInfo const& col(int x, int z) const {
+        return mCols[idx(x, z)];
+    }
+
+    [[nodiscard]] ::BlockPos pos(int x, int y, int z) const { return ::BlockPos{mMinX + x, y, mMinZ + z}; }
+
+    [[nodiscard]] ::Block const& blockAt(int x, int y, int z) const { return mRegion.getBlock(pos(x, y, z)); }
+
+    void set(int x, int y, int z, ::Block const& block) {
+        mRegion.setBlockAndRetainCompatibleBlockActor(pos(x, y, z), block, 3);
+    }
+
+    [[nodiscard]] float noiseAt(int x, int z, double scale, uint64_t salt) const {
+        return noise::perlin2D((mMinX + x) / scale, (mMinZ + z) / scale, noise::deriveSeed(mSeed, salt));
+    }
+
+    [[nodiscard]] uint32_t hashAt(int x, int y, int z, uint64_t salt) const {
+        return noise::rehash(noise::cellHash2D(mMinX + x, mMinZ + z, noise::deriveSeed(mSeed, salt)), static_cast<uint32_t>(y));
+    }
+
+    // 从高度图顶部向下扫描，跳过树冠、树干和小型植物，找到真正的自然地面；
+    // 碰到建筑等未知实心方块则判为不可装饰，避免改动结构。
+    void scanGround(int x, int z, ColumnInfo& c) {
+        int const top = mRegion.getHeightmapPos(pos(x, mMinY, z)).y - 1;
+        c.canopy = top;
+        c.y = top;
+        for (; c.y >= std::max(mMinY, top - 40); --c.y) {
+            auto const& block = blockAt(x, c.y, z);
+            auto const& name = block.getTypeName();
+            if (isLiquid(name)) {
+                c.liquid = true;
+                break;
+            }
+            if (mPal.ground.contains(block)) {
+                c.valid = true;
+                break;
+            }
+            if (!block.isAir() && !isTreePart(name) && mRegion.isSolidBlockingBlock(pos(x, c.y, z))) break;
+        }
+    }
+
+    void scanColumns() {
+        std::array<LandformSurfaceProbe, 25> grid{};
+        for (int i = 0; i < 5; ++i) {
+            for (int j = 0; j < 5; ++j) {
+                grid[i * 5 + j] = probeLandformSurface(mMinX + 4 * i, mMinZ + 4 * j, mSeed);
+            }
+        }
+        for (int x = 0; x < 16; ++x) {
+            for (int z = 0; z < 16; ++z) {
+                ColumnInfo& c = mCols[idx(x, z)];
+                scanGround(x, z, c);
+                auto const localY = static_cast<short>(std::clamp(c.y - mMinY, 0, 32767));
+                auto const& biome = mChunk.getBiome({static_cast<uchar>(x), ::ChunkLocalHeight{localY}, static_cast<uchar>(z)});
+                c.biomeHash = biome.mHash->getHash();
+                c.biome = biome.mHash->getString();
+                float const fx = (x % 4) * 0.25f, fz = (z % 4) * 0.25f;
+                for (int i = 0; i < 2; ++i) {
+                    for (int j = 0; j < 2; ++j) {
+                        float const w = (i ? fx : 1.0f - fx) * (j ? fz : 1.0f - fz);
+                        auto const& p = grid[(x / 4 + i) * 5 + z / 4 + j];
+                        for (size_t k = 0; k < kLandformCount; ++k) c.probe.weights[k] += w * p.weights[k];
+                        c.probe.nonVanilla += w * p.nonVanilla;
+                        c.probe.volcanic += w * p.volcanic;
+                        c.probe.crater += w * p.crater;
+                        c.probe.glacier += w * p.glacier;
+                        c.probe.badlands += w * p.badlands;
+                        c.probe.moraine += w * p.moraine;
+                        c.probe.foldRidge += w * p.foldRidge;
+                        c.probe.foldDip += w * p.foldDip;
+                    }
+                }
+                c.probe.dominant = dominantLandform(c.probe.weights);
+            }
+        }
+        for (int x = -1; x <= 16; ++x) {
+            for (int z = -1; z <= 16; ++z) {
+                if (x >= 0 && x < 16 && z >= 0 && z < 16) continue;
+                ColumnInfo& c = mCols[idx(x, z)];
+                if (mRegion.getChunkAt(pos(x, mMinY, z))) {
+                    scanGround(x, z, c);
+                    if (c.valid || c.liquid) continue;
+                }
+                c.y = col(std::clamp(x, 0, 15), std::clamp(z, 0, 15)).y;
+            }
+        }
+    }
+
+    // 移除地面上方的小型植物（含双格高植物），避免地面换材质后植物悬空或掉落。
+    void clearCover(int x, int y, int z) {
+        for (int yy = y + 2; yy > y; --yy) {
+            auto const& block = blockAt(x, yy, z);
+            if (block.isAir() || isLiquid(block.getTypeName()) || isTreePart(block.getTypeName())
+                || mRegion.isSolidBlockingBlock(pos(x, yy, z))) {
+                continue;
+            }
+            if (auto const* air = findAir()) {
+                set(x, yy, z, *air);
+            }
+        }
+    }
+
+    [[nodiscard]] static ::Block const* findAir() {
+        static ::Block const* const air = findBlock("minecraft:air");
+        return air;
+    }
+
+    // 从 yTop 向下替换 depth 层，只替换 replaceable 中的方块。
+    void paint(int x, int yTop, int z, int depth, ::Block const* block, std::initializer_list<BlockSet const*> replaceable) {
+        if (!block) {
+            return;
+        }
+        clearCover(x, yTop, z);
+        for (int yy = yTop; yy > yTop - depth; --yy) {
+            auto const& current = blockAt(x, yy, z);
+            if (std::ranges::any_of(replaceable, [&](BlockSet const* s) { return s->contains(current); })) {
+                set(x, yy, z, *block);
+            }
+        }
+    }
+
+    [[nodiscard]] float snowLineAt(int x, int z) const {
+        return static_cast<float>(config.decoration.snowLineY) + 16.0f * noiseAt(x, z, 70.0, 0xDEC0002ull);
+    }
+
+    [[nodiscard]] static bool isSteepProvince(LandformSurfaceProbe const& probe) {
+        if (probe.nonVanilla < 0.5f) {
+            return false;
+        }
+        switch (probe.dominant) {
+        case Landform::Alpine:
+        case Landform::Karst:
+        case Landform::Plateau:
+        case Landform::Cuesta:
+        case Landform::Folded:
+        case Landform::Butte:
+        case Landform::Volcano:
+        case Landform::Rift:
+            return true;
+        default:
+            return false;
+        }
+    }
+
+    void paintStrata(int x, int z, int top, int bottom, std::vector<::Block const*> const& bands, float dip = 0.0f) {
+        float const warp = dip + 5.0f * noiseAt(x, z, 60.0, 0xDEC0003ull);
+        for (int yy = top; yy >= bottom; --yy) {
+            auto const& current = blockAt(x, yy, z);
+            if (!mPal.rock.contains(current) && !mPal.soil.contains(current) && !mPal.sand.contains(current)) continue;
+            auto const band = static_cast<int32_t>(std::floor((static_cast<float>(yy) + warp) / 3.0f));
+            if (auto const* block = pickFrom(bands, noise::cellHash2D(band, 0, noise::deriveSeed(mSeed, 0xDEC0008ull)))) {
+                set(x, yy, z, *block);
+            }
+        }
+    }
+
+    void decorateColumn(int x, int z) {
+        auto const& dcfg = config.decoration;
+        ColumnInfo const& c = mCols[idx(x, z)];
+        if (!c.valid || c.liquid) {
+            return;
+        }
+        int const y      = c.y;
+        int const worldX = mMinX + x;
+        int const worldZ = mMinZ + z;
+
+        int const n[4] = {col(x - 1, z).y, col(x + 1, z).y, col(x, z - 1).y, col(x, z + 1).y};
+        int       slope = 0;
+        int       drop  = 0;
+        int       rise  = 0;
+        for (int ny : n) {
+            slope = std::max(slope, std::abs(y - ny));
+            drop  = std::max(drop, y - ny);
+            rise  = std::max(rise, ny - y);
+        }
+        int const minNeighbor = std::min({n[0], n[1], n[2], n[3]});
+
+        auto const& ground   = blockAt(x, y, z);
+        bool const  isSnow   = mPal.snow && &ground.getBlockType() == &mPal.snow->getBlockType();
+        bool const  isSoil   = mPal.soil.contains(ground) && !isSnow;
+        bool const  isSand   = mPal.sand.contains(ground);
+        auto const& probe    = c.probe;
+        bool const  highland = isHighlandBiome(c.biome);
+        bool const  dry      = isDryBiome(c.biome);
+
+        if (probe.glacier > 0.32f && y >= snowLineAt(x, z) && mPal.packedIce) {
+            bool const core = probe.glacier > 0.65f && noiseAt(x, z, 21.0, 0xDEC1010u) > -0.1f;
+            paint(x, y, z, core ? 3 : 2, core && mPal.blueIce ? mPal.blueIce : mPal.packedIce,
+                  {&mPal.soil, &mPal.rock, &mPal.sand, &mPal.frozen});
+            return;
+        }
+        if (dcfg.strataBands && probe.badlands > 0.45f && !mPal.strataDry.empty()) {
+            clearCover(x, y, z);
+            paintStrata(x, z, y, std::clamp(minNeighbor + 1, y - 40, y), mPal.strataDry);
+            return;
+        }
+
+        // 1. 火山：锥体铺玄武岩、黑石、凝灰岩，火口中心积熔岩湖，火口内壁为岩浆块。
+        if (dcfg.volcanicSurface && probe.volcanic > 0.3f) {
+            bool const interior = x >= 1 && x <= 14 && z >= 1 && z <= 14;
+            if (probe.crater > 0.55f && mPal.lava && interior && minNeighbor >= y) {
+                clearCover(x, y, z);
+                set(x, y, z, *mPal.lava);
+                return;
+            }
+            if (probe.crater > 0.3f && mPal.magma) {
+                paint(x, y, z, 1, mPal.magma, {&mPal.soil, &mPal.rock, &mPal.sand});
+                return;
+            }
+            float const n = noiseAt(x, z, 9.0, 0xDEC0005ull);
+            if (probe.volcanic >= 0.5f || n > 0.0f) {
+                paint(x, y, z, 3, pickFrom(mPal.volcanic, static_cast<uint32_t>((n + 1.0f) * 2.0f)), {&mPal.soil, &mPal.rock, &mPal.sand});
+                return;
+            }
+        }
+
+        // 2. 高度带：被抬高的低地群系（例如 Y=230 的 plains）补雪线与裸岩带，原版高地群系保持原样。
+        if (!highland) {
+            float const snowY = snowLineAt(x, z);
+            if (static_cast<float>(y) >= snowY) {
+                if (slope >= 3) {
+                    paint(x, y, z, 3, mPal.stone, {&mPal.soil, &mPal.sand});
+                } else {
+                    paint(x, y, z, static_cast<float>(y) >= snowY + 10.0f ? 2 : 1, mPal.snow, {&mPal.soil, &mPal.sand});
+                }
+                return;
+            }
+            float const rockY =
+                static_cast<float>(dcfg.rockLineY) + 12.0f * noiseAt(x, z, 55.0, 0xDEC0006ull);
+            if (static_cast<float>(y) >= rockY && slope >= 2 && (isSoil || isSand)) {
+                paint(x, y, z, 3, pickFrom(mPal.alpineRock, hashAt(x, y, z, 0xDEC0007ull)), {&mPal.soil, &mPal.sand});
+                return;
+            }
+        }
+
+        // 3. 海崖顶上的沙滩群系：沙子换成草皮与泥土，陡处直接露岩。
+        if (isSand && y >= kSeaLevel + 6 && c.biome.find("beach") != std::string_view::npos) {
+            if (slope >= 3) {
+                paint(x, y, z, 3, mPal.stone, {&mPal.sand});
+            } else {
+                paint(x, y, z, 1, mPal.grassBlock, {&mPal.sand});
+                paint(x, y - 1, z, 2, mPal.dirt, {&mPal.sand});
+            }
+            return;
+        }
+
+        bool const reshaped = probe.nonVanilla > 0.5f;
+
+        float const patch = noiseAt(x, z, 22.0, 0xD304u);
+        if (probe.dominant == Landform::Karst && (slope >= 2 || patch > 0.12f)) {
+            auto const* block = slope <= 1 ? mPal.moss : (patch > 0.0f ? mPal.calcite : mPal.diorite);
+            paint(x, y, z, 2, block, {&mPal.soil, &mPal.rock});
+            return;
+        }
+        if (probe.dominant == Landform::Basin && slope <= 1 && isSoil) {
+            auto const* bed = patch > 0.18f ? mPal.clay : mPal.mud;
+            paint(x, y, z, 2, bed, {&mPal.soil});
+            auto const above = pos(x, y + 1, z);
+            if (mPal.shortGrass && patch < -0.1f && mRegion.getBlock(above).isAir()
+                && (hashAt(x, y, z, 0xD305u) % 5 == 0) && mPal.shortGrass->canSurvive(mRegion, above)) {
+                set(x, y + 1, z, *mPal.shortGrass);
+            }
+            return;
+        }
+        if (probe.dominant == Landform::Plateau && isSoil && slope <= 2 && std::abs(patch) > 0.15f) {
+            paint(x, y, z, 1, patch > 0.0f ? mPal.coarseDirt : mPal.podzol, {&mPal.soil});
+            return;
+        }
+        if (dcfg.strataBands && probe.dominant == Landform::Folded && probe.foldRidge > 0.27f) {
+            paintStrata(x, z, y, std::clamp(minNeighbor + 1, y - 40, y), mPal.strataStone, probe.foldDip);
+            return;
+        }
+        // 4. 岩层条带：崖壁露出面按高度分层换材质，层界随噪声起伏；干旱群系用陶瓦色带。
+        if (dcfg.strataBands && reshaped && drop >= 5) {
+            auto const& bands  = dry && !mPal.strataDry.empty() ? mPal.strataDry : mPal.strataStone;
+            int const   bottom = std::max(minNeighbor + 1, y - 40);
+            int const   top    = slope >= 4 ? y : y - 1;
+            paintStrata(x, z, top, bottom, bands);
+        }
+
+        // 5. 碎石坡：陡崖脚下堆积碎石、圆石与安山岩。
+        if ((reshaped || isRockyBiome(c.biome)) && rise >= 5 && isSoil
+            && static_cast<int>(placementRoll(worldX, worldZ, mSeed, c.biomeHash, 0x5Cu)) < dcfg.screeChance) {
+            paint(x, y, z, 2, pickFrom(mPal.scree, hashAt(x, y, z, 0xDEC0004ull)), {&mPal.soil});
+            return;
+        }
+
+        // 6. 岩石露头：按噪声成片出现，而不是逐格随机散点；chance 近似为陡坡上的露头面积比例。
+        float const rockFraction  = std::clamp(dcfg.hillsideRockChance, 0, 100) / 100.0f;
+        float const rockThreshold = kPerlinSigma * 1.6f * (1.0f - 2.0f * rockFraction);
+        if (slope >= 2 && (isRockyBiome(c.biome) || isSteepProvince(probe)) && isSoil) {
+            float const patch = noise::perlin2D(worldX / 7.0, worldZ / 7.0, noise::deriveSeed(mSeed, 0xDEC0001ull));
+            // 越陡越容易露出岩石。
+            if (patch > rockThreshold - 0.06f * static_cast<float>(std::min(slope, 6) - 2)) {
+                paint(x, y, z, 1, mPal.stone, {&mPal.soil});
+                return;
+            }
+        }
+
+        // 7. 平地补草。
+        if (mPal.shortGrass && slope <= 1 && allowsGrass(c.biome) && &ground.getBlockType() == &mPal.grassBlock->getBlockType()
+            && static_cast<int>(placementRoll(worldX, worldZ, mSeed, c.biomeHash, 0x72u)) < dcfg.lowlandGrassChance) {
+            ::BlockPos const grassPos = pos(x, y + 1, z);
+            if (mRegion.getBlock(grassPos).isAir() && mPal.shortGrass->canSurvive(mRegion, grassPos)) {
+                set(x, y + 1, z, *mPal.shortGrass);
+            }
+        }
+    }
+
+    [[nodiscard]] uint32_t chunkHash(uint32_t salt) const {
+        return noise::cellHash2D(mChunkX, mChunkZ, noise::deriveSeed(mSeed, 0xDEC1000ull + salt));
+    }
+
+    void placeDunes() {
+        if (!mPal.duneSand) return;
+        double const angle = 6.283185307179586 * noise::hashToUnit(noise::cellHash2D(0, 0, noise::deriveSeed(mSeed, 0xD201u)));
+        double const windX = std::cos(angle), windZ = std::sin(angle);
+        int const ceiling = mRegion.getMaxHeight();
+        for (int x = 0; x < 16; ++x) {
+            for (int z = 0; z < 16; ++z) {
+                ColumnInfo const& c = col(x, z);
+                if (!c.valid || c.liquid || c.y < kSeaLevel || !containsAny(c.biome, {"desert", "beach"})
+                    || !mPal.sand.contains(blockAt(x, c.y, z))) continue;
+                // 世界坐标使风向和沙脊跨区块连续，背风坡占一个周期的 22%。
+                double const u = (mMinX + x) * windX + (mMinZ + z) * windZ;
+                double const phase = u / 44.0 + 0.65 * noiseAt(x, z, 92.0, 0xD202u);
+                double const f = phase - std::floor(phase);
+                double const ridge = f < 0.78 ? f / 0.78 : (1.0 - f) / 0.22;
+                int const layers = 2 + static_cast<int>(std::round(6.0 * ridge));
+                if (c.y + layers >= ceiling) continue;
+                int level = 1;
+                while (level <= layers && blockAt(x, c.y + level, z).isAir()) ++level;
+                if (level <= layers) continue;
+                for (int dy = 1; dy <= layers; ++dy) set(x, c.y + dy, z, *mPal.duneSand);
+            }
+        }
+    }
+
+    void removeHighTrees(int x, int z) {
+        auto const& c = col(x, z);
+        if (!c.valid || c.canopy <= c.y || c.y < config.decoration.rockLineY + 15.0f * noiseAt(x, z, 115.0, 0xD301u)) return;
+        auto const* air = findAir();
+        if (!air) return;
+        bool canopy = false;
+        for (int y = c.canopy; y > c.y; --y) {
+            auto const& name = blockAt(x, y, z).getTypeName();
+            if (name.find("leaves") != std::string_view::npos) canopy = true;
+            if (canopy && isTreePart(name)) set(x, y, z, *air);
+        }
+    }
+
+    bool fillLake(int x, int z) {
+        if (!config.overworld.enabled || !mPal.water) return false;
+        LakeColumn const lake = lakeAt(mMinX + x, mMinZ + z, mSeed, config.decoration.tarnChance, mNoises);
+        if (!lake.interior || lake.bedY >= lake.level) return false;
+        // 只填地表至水位之间的空气，避免给湖床下的洞穴灌水。
+        auto const& c = col(x, z);
+        if ((!c.valid && !c.liquid) || c.y >= lake.level) return false;
+        for (int y = lake.level; y > c.y; --y) {
+            if (blockAt(x, y, z).isAir()) set(x, y, z, *mPal.water);
+        }
+        return true;
+    }
+
+    void placeBoulder(int x, int z) {
+        auto const& c = col(x, z);
+        if (!c.valid || c.liquid || (c.probe.dominant != Landform::Hills && c.probe.moraine < 0.4f)) return;
+        // 格点内抖动的中心与半径跨区块一致，噪声在中心处决定石堆是否成簇。
+        int const wx = mMinX + x, wz = mMinZ + z;
+        int const gx = static_cast<int>(std::floor(wx / 12.0)), gz = static_cast<int>(std::floor(wz / 12.0));
+        uint32_t const h = noise::cellHash2D(gx, gz, noise::deriveSeed(mSeed, 0xD302u));
+        int const cx = gx * 12 + 3 + h % 6, cz = gz * 12 + 3 + noise::rehash(h, 1) % 6;
+        int const size = 2 + noise::rehash(h, 2) % 3;
+        float const d = std::hypot(static_cast<float>(wx - cx), static_cast<float>(wz - cz)) / (0.5f * size);
+        if (d >= 1.0f || noiseAt(cx - mMinX, cz - mMinZ, 76.0, 0xD303u) < 0.23f) return;
+        auto const* stone = (h & 1u) ? mPal.mossyCobble : mPal.cobble;
+        int const height = static_cast<int>(std::ceil(size * (1.0f - d * d)));
+        if (!stone || c.y + height >= mRegion.getMaxHeight()) return;
+        for (int y = c.y + 1; y <= c.y + height && blockAt(x, y, z).isAir(); ++y) set(x, y, z, *stone);
+    }
+
+    // 崖壁瀑布：在落差 ≥ 8 的崖顶列，于崖面下两格处放一个水源，三面与上方均为实心岩体，只从崖面流出。
+    // 火山锥上改为熔岩瀑布。
+    void placeWaterfall() {
+        auto const& dcfg = config.decoration;
+        uint32_t const h = chunkHash(2);
+        if (static_cast<int>(h % 100) >= dcfg.waterfallChance) {
+            return;
+        }
+        int const start = static_cast<int>(noise::rehash(h, 1) % 256);
+        for (int i = 0; i < 256; ++i) {
+            int const k = (start + i) % 256;
+            int const x = k / 16;
+            int const z = k % 16;
+            if (x < 1 || x > 14 || z < 1 || z > 14) {
+                continue;
+            }
+            ColumnInfo const& c = mCols[idx(x, z)];
+            if (!c.valid || (c.probe.nonVanilla < 0.5f && !isRockyBiome(c.biome))) {
+                continue;
+            }
+            constexpr int dirs[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+            for (auto const& dir : dirs) {
+                int const nx = x + dir[0];
+                int const nz = z + dir[1];
+                if (c.y - mCols[idx(nx, nz)].y < 8) {
+                    continue;
+                }
+                int const sy = c.y - 2;
+                if (!blockAt(nx, sy, nz).isAir()) {
+                    continue;
+                }
+                auto const& self  = blockAt(x, sy, z);
+                auto const& above = blockAt(x, sy + 1, z);
+                bool const  rocky = [&](::Block const& b) {
+                    return mPal.rock.contains(b) || mPal.soil.contains(b) || mPal.sand.contains(b);
+                }(self);
+                if (!rocky || !mRegion.isSolidBlockingBlock(pos(x, sy + 1, z)) || above.isAir()) {
+                    continue;
+                }
+                bool sealed = true;
+                for (auto const& other : dirs) {
+                    if (other[0] == dir[0] && other[1] == dir[1]) {
+                        continue;
+                    }
+                    if (!mRegion.isSolidBlockingBlock(pos(x + other[0], sy, z + other[1]))) {
+                        sealed = false;
+                        break;
+                    }
+                }
+                if (!sealed) {
+                    continue;
+                }
+                ::Block const* fluid = c.probe.volcanic > 0.4f && mPal.lava ? mPal.lava : mPal.water;
+                if (fluid) {
+                    set(x, sy, z, *fluid);
+                }
+                return;
+            }
+        }
+    }
+};
+
+LL_TYPE_INSTANCE_HOOK(
+    TerrainDecorationHook,
+    ::ll::memory::HookPriority::Normal,
+    ::OverworldGeneratorMultinoise,
+    &OverworldGeneratorMultinoise::$decorateWorldGenPostProcess,
+    void,
+    ::Biome const& biome,
+    ::LevelChunk& chunk,
+    ::BlockSource& region,
+    ::Random& random
+) {
+    origin(biome, chunk, region, random);
+    if (config.enabled && config.decoration.enabled) {
+        auto const& ctx     = core::WorldContext::getInstance();
+        auto const  binding = ctx.find(this);
+        uint64_t const seed = binding ? binding->seed : ctx.latestSeed(core::DimensionKind::Overworld);
+        ChunkDecorator{chunk, region, seed, binding ? binding->noises : nullptr}.run();
+    }
+}
+
+} // namespace
+
+void registerTerrainDecorationHook() { TerrainDecorationHook::hook(); }
+
+void unregisterTerrainDecorationHook() { TerrainDecorationHook::unhook(); }
+
+} // namespace terra_reshape::worldgen

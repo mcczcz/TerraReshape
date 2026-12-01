@@ -1,10 +1,165 @@
 {
-    // 配置格式版本，与 src/Config/Config.h 中的字段保持一致。
-    "version": 1,
+    // 配置格式版本，与 src/Config/Config.h 保持一致。
+    "version": 4,
 
     // 日志级别：Off、Fatal、Error、Warn、Info、Debug、Trace。
     "logLevel": "Info",
 
     // 界面及日志语言，对应 lang 目录中的语言文件名（不含扩展名）。
-    "language": "zh_CN"
+    "language": "zh_CN",
+
+    // 模组总开关（仅影响新生成的区块）。
+    "enabled": true,
+
+    // 预设名标识：vanilla_plus / grand / extreme；游戏内用 /terra preset <名称> 应用并保存参数。
+    "preset": "grand",
+
+    // 主世界宏观地形。所有改动都以原版 offset 为基准叠加增量，原版平原、河谷、沼泽、山峰都会保留。
+    // 注：原版 BDS 高度约等于 128 * (1 + offset)，1 格约 0.0078 offset；海平面约 -0.50，平原约 -0.43~-0.28。
+    "overworld": {
+        "enabled": true,
+        // 地貌水平尺度，越大则分区、山脉与坡面越宽。
+        "continentScale": 1.0,
+        // 全局缓丘振幅（offset 单位），原版分区不叠加。
+        "elevationAmplitude": 0.05,
+        // 高山脊线上额外叠加的崎岖度；原版 jag 始终保留。
+        "jaggednessBoost": 0.06,
+        // 崎岖地貌（高山、峰林）的 factor 倍率。小于 1 让 3D 噪声更明显、山体更陡峭破碎；台地、盆地会自动略微提高 factor。
+        "mountainFactor": 0.85,
+        // 峡谷网切深（offset 单位），台地分区内加深。正值同时启用沿峡谷零线的 Y=61 河床。
+        "canyonDepth": 0.12,
+        // 峰顶软上限的参考高度，随区域浮动 ±10%；只压缩新增部分，原版自身更高的山不受影响。
+        "peakHeight": 250,
+        // 海岸保护带（原版 offset 范围）：低于 Min 不改动，高于 Max 完全生效。
+        "oceanProtectionMin": -0.5,
+        "oceanProtectionMax": -0.44
+    },
+
+    // 地貌分区：每区抽取一种主要地貌，内部子区提供变体与伴生地貌。
+    // 可用 /terra info 查看脚下的分区权重。
+    "landforms": {
+        "enabled": true,
+        // 分区平均尺寸与边界过渡带宽度（方块），都会乘以 continentScale。
+        "provinceSize": 1400,
+        "blendWidth": 360,
+        // 主要地貌的相对出现概率，设为 0 即不参与分区抽取；全部为 0 等同原版。
+        // vanilla 为不做任何改动的原版对照区。
+        "vanillaWeight": 2.5,
+        "hillsWeight": 3.0,
+        "plateauWeight": 2.0,
+        "alpineWeight": 2.0,
+        "karstWeight": 1.0,
+        "basinWeight": 1.0,
+        // 单面山（倾斜岩层 + 平行陡崖）、平行岭谷（褶皱长岭）、火山群、孤丘（方山残丘 / 圆顶岛山）。
+        "cuestaWeight": 1.2,
+        "foldedWeight": 1.0,
+        "volcanoWeight": 0.5,
+        "butteWeight": 1.0,
+        // 地堑与裂谷，谷底可出现积水盆地。
+        "riftWeight": 0.8,
+        // 原版地形亲和度 [0, 1]：越高，越会按原版海拔把失配地貌的部分权重转给伴生地貌。
+        "terrainAffinity": 0.6,
+        // 分区个体差异 [0, 1]：每个分区独立抽取振幅、尺度、走向与子类型，同类地貌各不相同。
+        "cellVariation": 0.4,
+        // 丘陵：起伏幅度。子类型：宽缓长丘 / 破碎丘陵 / 鼓丘群。
+        "hillsAmplitude": 0.14,
+        // 台地/方山：常规台地的抬升高度与阶梯层高。稀有子区出现特普伊，干旱子区可出现劣地冲沟。
+        "plateauHeight": 0.30,
+        "plateauStep": 18,
+        // 高山：抬升幅度。子区可出现尖脊、圆缓老山、切割峰群和带冰斗的 U 形谷。
+        "alpineHeight": 1.0,
+        // 峰林：石峰高度与间距（方块），反向变体形成陡壁天坑群。
+        "karstHeight": 0.50,
+        "karstSpacing": 80,
+        // 盆地：中心下沉深度，冰碛子区内分布密集的小洼地，低于海平面处可积水成湖。
+        "basinDepth": 0.14,
+        // 单面山：每级陡崖的最大高度。
+        "cuestaHeight": 0.22,
+        // 平行岭谷：长岭高度。子类型：窄岭宽谷 / 宽缓背斜。
+        "foldedHeight": 0.30,
+        // 火山：锥体高度与火山格距（方块）；约 65% 格点有火山，其中三成为大火口的破火山口。
+        "volcanoHeight": 0.85,
+        "volcanoSpacing": 900,
+        // 孤丘：高度与间距（方块）。子类型：平顶方山残丘 / 圆顶岛山。
+        "butteHeight": 0.30,
+        "butteSpacing": 240
+    },
+
+    // 海岸分区：独立的软 Voronoi，只作用于原版浅海到近岸低地，内陆与深海不受影响。
+    // 注意：原版河道的 offset 与海岸相近，河岸也可能出现海崖或河中小岛。
+    "coast": {
+        "enabled": true,
+        // 海岸分区平均尺寸（方块），乘以 continentScale。
+        "regionSize": 900,
+        // 原版沙滩 / 海崖 / 海蚀柱与小岛 / 峡湾 的相对出现概率。
+        "vanillaWeight": 1.5,
+        "cliffWeight": 1.5,
+        "stackWeight": 1.0,
+        "fjordWeight": 0.8,
+        // 海崖抬升高度（offset 单位）。
+        "cliffHeight": 0.16,
+        // 海蚀柱最大高出海面的高度（offset 单位）与间距（方块）。
+        "stackHeight": 0.20,
+        "stackSpacing": 72,
+        // 峡湾谷底高度（方块），低于海平面 63 的部分自动灌入海水。
+        "fjordFloorY": 38
+    },
+
+    // 独立深海分区，尺寸单位为方块。各权重依次控制海底平原、海山、火山岛、环礁与海沟。
+    "ocean": {
+        "enabled": true,
+        "regionSize": 1100,
+        "plainWeight": 3.0,
+        "seamountWeight": 2.0,
+        "volcanicIslandWeight": 1.0,
+        "atollWeight": 0.8,
+        "trenchWeight": 1.2
+    },
+
+    // 主世界洞穴系统重塑（巨型溶洞、深层裂隙与地表壳/基岩保护）。
+    "caves": {
+        "enabled": true,
+        "cavernStrength": 0.35,
+        "fissureStrength": 0.25,
+        "surfaceShellBlocks": 18,
+        "bedrockFloorY": -54
+    },
+
+    // 下界宏大地貌（挑高巨厅、巨型石柱与基岩顶底保护）。
+    "nether": {
+        "enabled": true,
+        "hallOpenness": 0.3,
+        "pillarStrength": 0.25,
+        "ceilingProtectY": 121,
+        "floorProtectY": 6
+    },
+
+    // 末地宏大地貌（外岛群岛强化、多层浮岛与主岛安全区保护）。
+    "end": {
+        "enabled": true,
+        "outerIslandBoost": 0.35,
+        "verticalLayering": 0.3,
+        "mainIslandSafeRadius": 1000
+    },
+
+    // 地表材质表与微地貌装饰。高度带规则只修正被抬高的低地群系（如 Y=230 的 plains），原版高地群系不改。
+    "decoration": {
+        "enabled": true,
+        "hillsideRockChance": 14,
+        "lowlandGrassChance": 12,
+        // 雪线（±16 格噪声起伏）：以上缓坡铺雪块，陡坡露出石头。
+        "snowLineY": 190,
+        // 裸岩线（±12 格噪声起伏）：以上的坡面换成石头、安山岩与砾石。
+        "rockLineY": 165,
+        // 崖壁岩层条带：按高度分层换材质，干旱群系用陶瓦色带。
+        "strataBands": true,
+        // 陡崖脚下碎石坡的覆盖比例（百分比）。
+        "screeChance": 55,
+        // 火山锥铺玄武岩、黑石、凝灰岩，火口内为岩浆块与熔岩湖。
+        "volcanicSurface": true,
+        // 每个 384 格网格选中湖泊候选的概率（百分比）。湖心水位取原版地表下两格，范围 Y=71–220。
+        "tarnChance": 6,
+        // 每区块生成崖壁瀑布的概率（百分比），火山锥上为熔岩瀑布。
+        "waterfallChance": 10
+    }
 }
