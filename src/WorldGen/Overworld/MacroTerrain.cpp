@@ -83,8 +83,10 @@ InlandMasks inlandMasks(float vanillaOffset, OverworldMacroConfig const& cfg) no
     return {noise::smootherstep(lo, hi, vanillaOffset), noise::smootherstep(lo, hi + 0.03f, vanillaOffset)};
 }
 
-LandformSample sampleInlandLandforms(int x, int z, uint64_t seed, float offset, LandformConfig const& cfg, float scale) noexcept {
-    auto sample = sampleLandforms(x, z, seed, cfg, scale);
+LandformSample sampleInlandLandforms(
+    int x, int z, uint64_t seed, float offset, LandformConfig const& cfg, float scale, OverworldNoises3d const* noises
+) noexcept {
+    auto sample = sampleLandforms(x, z, seed, cfg, scale, noises);
     applyTerrainAffinity(sample, offset, cfg);
     return sample;
 }
@@ -225,7 +227,7 @@ MacroTerrainEval evaluateOverworldMacro(
     if (inlandMask > 1e-4f) {
         // 所有地貌都以原版 offset 为基准叠加增量：原版的平原、河谷、沼泽、山峰都保留，
         // 只在其上按地貌分区改变起伏，不再把内陆压成同一基面。
-        auto const sample = sampleInlandLandforms(worldBlockX, worldBlockZ, worldSeed, vanillaOffset, config.landforms, hScale);
+        auto const sample = sampleInlandLandforms(worldBlockX, worldBlockZ, worldSeed, vanillaOffset, config.landforms, hScale, noises);
         LandformWeights const& weights = sample.weights;
         out.landforms                  = weights;
         out.cells                      = sample;
@@ -313,7 +315,7 @@ MacroTerrainEval evaluateOverworldMacro(
         out.canyonCut      = canyonCut;
     }
 
-    CoastShape const coast = evaluateCoast(worldBlockX, worldBlockZ, worldSeed, vanillaOffset, config.coast, config.ocean, hScale);
+    CoastShape const coast = evaluateCoast(worldBlockX, worldBlockZ, worldSeed, vanillaOffset, config.coast, config.ocean, hScale, noises);
     out.coast              = coast.weights;
     if (std::abs(coast.offsetDelta) > 1e-5f || coast.carveMix > 1e-4f) {
         float coastOffset = newOffset + coast.offsetDelta;
@@ -351,7 +353,7 @@ MacroTerrainEval evaluateOverworldMacro(
 }
 
 LandformSurfaceProbe probeLandformSurface(
-    Config const& config, int worldBlockX, int worldBlockZ, uint64_t worldSeed, float vanillaOffset
+    Config const& config, int worldBlockX, int worldBlockZ, uint64_t worldSeed, float vanillaOffset, OverworldNoises3d const* noises
 ) noexcept {
     LandformSurfaceProbe probe{};
     if (!config.enabled || !config.overworld.enabled || !config.landforms.enabled
@@ -360,7 +362,7 @@ LandformSurfaceProbe probeLandformSurface(
         return probe;
     }
     float const          hScale = std::max(0.25f, config.overworld.continentScale);
-    auto const sample = sampleInlandLandforms(worldBlockX, worldBlockZ, worldSeed, vanillaOffset, config.landforms, hScale);
+    auto const sample = sampleInlandLandforms(worldBlockX, worldBlockZ, worldSeed, vanillaOffset, config.landforms, hScale, noises);
     probe.dominant              = dominantLandform(sample.weights);
     probe.weights               = sample.weights;
     probe.nonVanilla            = 1.0f - sample.weights[static_cast<size_t>(Landform::Vanilla)];

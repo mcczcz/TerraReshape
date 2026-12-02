@@ -78,7 +78,8 @@ CoastShape evaluateShore(
     uint64_t           worldSeed,
     float              vanillaOffset,
     CoastConfig const& cfg,
-    float              horizontalScale
+    float              horizontalScale,
+    OverworldNoises3d const* noises
 ) noexcept {
     CoastShape out{};
     out.weights[static_cast<size_t>(CoastStyle::Vanilla)] = 1.0f;
@@ -124,7 +125,14 @@ CoastShape evaluateShore(
     for (size_t i = 0; i < sv.count; ++i) {
         SoftCell const&  cellInfo = sv.cells[i];
         float const      w        = cellInfo.weight;
-        CoastStyle const style    = pickStyle(unit(cellInfo.hash, 0x7A12u), pick, total);
+        CoastWeights biased = pick;
+        size_t constexpr fjord = static_cast<size_t>(CoastStyle::Fjord);
+        if (noises && pick[fjord] > 0.0f) {
+            auto const climate = sampleProvinceClimate(*noises, worldSeed, cellInfo.px, cellInfo.pz);
+            biased[fjord] *= noise::lerp(0.10f, 4.0f, climate.cold);
+        }
+        float const biasedTotal = (total - pick[fjord]) + biased[fjord];
+        CoastStyle const style = pickStyle(unit(cellInfo.hash, 0x7A12u), biased, biasedTotal);
         float const      amp      = 0.7f + 0.6f * unit(cellInfo.hash, 0x21u);
         uint64_t const   seed     = noise::deriveSeed(coastSeed, 0xC0A5800ull ^ (static_cast<uint64_t>(cellInfo.hash) << 12));
         out.weights[static_cast<size_t>(style)] += w;
@@ -251,14 +259,15 @@ CoastShape evaluateOcean(double x, double z, uint64_t worldSeed, float vanillaY,
 } // namespace
 
 CoastShape evaluateCoast(
-    int x, int z, uint64_t seed, float vanillaOffset, CoastConfig const& cfg, OceanConfig const& ocean, float scale
+    int x, int z, uint64_t seed, float vanillaOffset, CoastConfig const& cfg, OceanConfig const& ocean, float scale,
+    OverworldNoises3d const* noises
 ) noexcept {
     float const mix = ocean.enabled ? 1.0f - noise::smootherstep(-0.82f, -0.68f, vanillaOffset) : 0.0f;
-    if (mix <= 0.0f) return evaluateShore(x, z, seed, vanillaOffset, cfg, scale);
+    if (mix <= 0.0f) return evaluateShore(x, z, seed, vanillaOffset, cfg, scale, noises);
     CoastShape const deep = evaluateOcean(x / static_cast<double>(scale), z / static_cast<double>(scale), seed,
                                           (1.0f + vanillaOffset) * kBlocksPerOffset, ocean);
     if (mix >= 1.0f) return deep;
-    CoastShape shore = evaluateShore(x, z, seed, vanillaOffset, cfg, scale);
+    CoastShape shore = evaluateShore(x, z, seed, vanillaOffset, cfg, scale, noises);
     for (size_t i = 0; i < shore.weights.size(); ++i) {
         shore.weights[i] = noise::lerp(shore.weights[i], deep.weights[i], mix);
     }

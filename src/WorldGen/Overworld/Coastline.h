@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <string_view>
 
+struct OverworldNoises3d;
+
 namespace terra_reshape::worldgen {
 
 enum class CoastStyle : uint8_t { Vanilla, Cliffs, Stacks, Fjord, Seamount, VolcanicIsland, Atoll, Trench, Count };
@@ -30,7 +32,8 @@ struct CoastShape {
     float              vanillaOffset,
     CoastConfig const& cfg,
     OceanConfig const& ocean,
-    float              horizontalScale
+    float              horizontalScale,
+    OverworldNoises3d const* noises = nullptr
 ) noexcept;
 
 [[nodiscard]] std::string_view coastStyleName(CoastStyle style) noexcept;

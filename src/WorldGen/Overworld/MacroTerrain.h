@@ -43,7 +43,8 @@ struct LandformSurfaceProbe {
 };
 
 [[nodiscard]] LandformSurfaceProbe probeLandformSurface(
-    Config const& config, int worldBlockX, int worldBlockZ, uint64_t worldSeed, float vanillaOffset
+    Config const& config, int worldBlockX, int worldBlockZ, uint64_t worldSeed, float vanillaOffset,
+    OverworldNoises3d const* noises = nullptr
 ) noexcept;
 
 struct MacroTerrainTelemetry {

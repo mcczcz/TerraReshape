@@ -19,6 +19,7 @@
 #include "mc/server/commands/CommandOutput.h"
 #include "mc/server/commands/CommandPermissionLevel.h"
 #include "mc/world/level/BlockPos.h"
+#include "mc/world/level/dimension/Dimension.h"
 #include "mod/Entry.h"
 #include "mod/Global.h"
 #include <fmt/format.h>
@@ -94,7 +95,12 @@ void registerCommandsNow() {
         .optional("vanillaFactor", ll::command::ParamKind::Float)
         .execute([](CommandOrigin const& origin, CommandOutput& output, ll::command::RuntimeCommand const& runtime) {
             BlockPos const pos  = origin.getBlockPosition();
-            uint64_t const seed = core::WorldContext::getInstance().latestSeed(core::DimensionKind::Overworld);
+            auto const& ctx = core::WorldContext::getInstance();
+            auto* dimension = origin.getDimension();
+            auto const binding = dimension ? ctx.find(dimension->mWorldGenerator) : std::nullopt;
+            bool const overworld = binding && binding->dimension == core::DimensionKind::Overworld;
+            uint64_t const seed = overworld ? binding->seed : ctx.latestSeed(core::DimensionKind::Overworld);
+            auto const* noises = overworld ? binding->noises : nullptr;
 
             float vOffset = -0.35f;
             // 原版缓存使用已乘 128 的 factor，而非样条的原始值。
@@ -107,7 +113,7 @@ void registerCommandsNow() {
             }
 
             auto const config = ConfigManager::getInstance().snapshot();
-            auto const eval = worldgen::evaluateOverworldMacro(*config, pos.x, pos.z, seed, vOffset, vFactor, 0.0f);
+            auto const eval = worldgen::evaluateOverworldMacro(*config, pos.x, pos.z, seed, vOffset, vFactor, 0.0f, noises);
             int const  baseY = worldgen::estimatePreliminarySurfaceY(eval.vanillaOffset, eval.vanillaFactor);
             int const  newY  = worldgen::estimatePreliminarySurfaceY(eval.reshapedOffset, eval.reshapedFactor);
 
@@ -155,7 +161,7 @@ void registerCommandsNow() {
                 }
             }
 
-            auto const probe = worldgen::probeLandformSurface(*config, pos.x, pos.z, seed, vOffset);
+            auto const probe = worldgen::probeLandformSurface(*config, pos.x, pos.z, seed, vOffset, noises);
 
             output.success(fmt::format(
                 "[TerraReshape] Pos=({}, {}, {}) Seed={}\n"

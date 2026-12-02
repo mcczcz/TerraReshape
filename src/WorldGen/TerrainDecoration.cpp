@@ -390,7 +390,7 @@ private:
             for (int i = 0; i < 5; ++i) {
                 for (int j = 0; j < 5; ++j) {
                     float const offset = mNoises->computeNoiseValues({mChunkX * 4 + i, mChunkZ * 4 + j}).offset;
-                    grid[i * 5 + j] = probeLandformSurface(mConfig, mMinX + 4 * i, mMinZ + 4 * j, mSeed, offset);
+                    grid[i * 5 + j] = probeLandformSurface(mConfig, mMinX + 4 * i, mMinZ + 4 * j, mSeed, offset, mNoises);
                 }
             }
         }

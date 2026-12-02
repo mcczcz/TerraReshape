@@ -1,9 +1,11 @@
 #pragma once
 
 #include "Config/Config.h"
+#include "WorldGen/Overworld/ProvinceClimate.h"
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string_view>
 
 namespace terra_reshape::worldgen {
@@ -35,6 +37,7 @@ struct LandformTraits {
     float    angle     = 0.0f; // 主走向（弧度），用于单面山、褶皱、鼓丘等有方向的地貌
     uint32_t variant   = 0;    // 子类型选择
     uint64_t seed      = 0;    // 该格子独立的噪声种子
+    std::optional<ProvinceClimate> climate;
 };
 
 // 软 Voronoi 中对某点有贡献的一个格子。
@@ -97,7 +100,8 @@ struct LandformShape {
     int                   worldBlockZ,
     uint64_t              worldSeed,
     LandformConfig const& cfg,
-    float                 horizontalScale
+    float                 horizontalScale,
+    OverworldNoises3d const* noises = nullptr
 ) noexcept;
 
 // 原版地形亲和度：按原版 offset 把部分权重转给伴生地貌。

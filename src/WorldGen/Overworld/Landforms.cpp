@@ -37,11 +37,10 @@ struct GeoContext {
     return noise::smootherstep(-0.2f, 0.4f, noise::fbm2D(x / 12000.0, z / 12000.0, salt(seed, 0x6E02), 2));
 }
 
-[[nodiscard]] GeoContext geoAt(double x, double z, uint64_t seed) noexcept {
+[[nodiscard]] GeoContext geoAt(double x, double z, uint64_t seed, float arid) noexcept {
     float const belt  = std::abs(noise::fbm2D(x / 9000.0, z / 9000.0, salt(seed, 0x6E01), 2));
     float const orog  = 1.0f - noise::smootherstep(0.00f, 0.10f, belt);
     float const flank = 1.0f - noise::smootherstep(0.10f, 0.22f, belt) - orog;
-    float const arid = aridityAt(x, z, seed);
     float const lime =
         noise::smootherstep(0.0f, 0.4f, noise::fbm2D(x / 6000.0, z / 6000.0, salt(seed, 0x6E03), 2));
     float const hot =
@@ -558,7 +557,8 @@ LandformSample sampleLandforms(
     int                   worldBlockZ,
     uint64_t              worldSeed,
     LandformConfig const& cfg,
-    float                 horizontalScale
+    float                 horizontalScale,
+    OverworldNoises3d const* noises
 ) noexcept {
     LandformSample out{};
 
@@ -602,7 +602,11 @@ LandformSample sampleLandforms(
     for (size_t i = 0; i < sv.count; ++i) {
         SoftCell const& c = sv.cells[i];
         // 地质只取分区固定特征点的值，确保整个分区抽到同一地貌。
-        GeoContext const g = geoAt(c.px, c.pz, worldSeed);
+        auto traits = makeTraits(c.hash, worldSeed, cfg.cellVariation);
+        if (noises) traits.climate = sampleProvinceClimate(*noises, worldSeed, c.px, c.pz);
+        auto const& climate = traits.climate;
+        float const aridity = climate ? climate->hotDry : aridityAt(c.px, c.pz, worldSeed);
+        GeoContext const g = geoAt(c.px, c.pz, worldSeed, aridity);
         LandformWeights biased = pick;
         biased[static_cast<size_t>(Landform::Alpine)]  *= noise::lerp(0.15f, 4.0f, g.orogeny);
         biased[static_cast<size_t>(Landform::Folded)]  *= noise::lerp(0.4f, 3.0f, g.flank);
@@ -612,12 +616,18 @@ LandformSample sampleLandforms(
         biased[static_cast<size_t>(Landform::Karst)]   *= noise::lerp(0.1f, 4.0f, g.limestone);
         biased[static_cast<size_t>(Landform::Volcano)] *= noise::lerp(0.1f, 6.0f, g.hotspot);
         biased[static_cast<size_t>(Landform::Basin)]   *= noise::lerp(1.5f, 0.5f, g.orogeny);
+        if (climate) {
+            biased[static_cast<size_t>(Landform::Cuesta)] *= noise::lerp(0.65f, 3.5f, climate->hotDry);
+            biased[static_cast<size_t>(Landform::Alpine)] *= (1.0f + climate->cold) * (1.0f + climate->inlandRelief);
+            biased[static_cast<size_t>(Landform::Karst)]  += pick[static_cast<size_t>(Landform::Karst)] * 3.0f * climate->wet;
+            biased[static_cast<size_t>(Landform::Basin)]  *= 1.0f + 2.5f * climate->wet * (1.0f - 0.5f * climate->inlandRelief);
+        }
         float biasedTotal = 0.0f;
         for (float w : biased) {
             biasedTotal += w;
         }
         Landform const kind = pickLandform(unit(c.hash, 0x7A11u), biased, biasedTotal);
-        out.cells[i] = {kind, c.weight, makeTraits(c.hash, worldSeed, cfg.cellVariation),
+        out.cells[i] = {kind, c.weight, traits,
                         (sv.x - c.px) / scale, (sv.z - c.pz) / scale};
         out.weights[static_cast<size_t>(kind)] += c.weight;
     }
@@ -655,22 +665,29 @@ namespace {
 
 enum class Subform { Ordinary, Sinkholes, GlacialValley, Tepui, Badlands, Moraine };
 
-[[nodiscard]] Subform pickSubform(Landform kind, SoftCell const& sub, uint64_t worldSeed, double scale) noexcept {
+[[nodiscard]] Subform pickSubform(
+    Landform kind, SoftCell const& sub, std::optional<ProvinceClimate> const& climate, uint64_t worldSeed, double scale
+) noexcept {
     float const roll = unit(sub.hash, 0xD10u);
+    float const moraineChance = climate ? 0.65f * climate->cold : 0.30f;
     switch (kind) {
     case Landform::Karst:
-        if (roll < 0.24f) return Subform::Sinkholes;
+        if (roll < (climate ? 0.24f + 0.24f * climate->wet : 0.24f)) return Subform::Sinkholes;
         break;
     case Landform::Alpine:
-        if (unit(sub.hash, 0xB1u) < 0.12f) return roll < 0.30f ? Subform::Moraine : Subform::Ordinary;
-        if (roll < 0.20f) return Subform::GlacialValley;
+        if (unit(sub.hash, 0xB1u) < 0.12f) return roll < moraineChance ? Subform::Moraine : Subform::Ordinary;
+        if (roll < (climate ? 0.60f * climate->cold : 0.20f)) return Subform::GlacialValley;
         break;
     case Landform::Plateau:
         if (roll < 0.05f) return Subform::Tepui;
-        if (roll < 0.45f && aridityAt(sub.px * scale, sub.pz * scale, worldSeed) >= 0.70f) return Subform::Badlands;
+        if (climate) {
+            if (roll < 0.05f + 0.75f * climate->hotDry) return Subform::Badlands;
+        } else if (roll < 0.45f && aridityAt(sub.px * scale, sub.pz * scale, worldSeed) >= 0.70f) {
+            return Subform::Badlands;
+        }
         break;
     case Landform::Basin:
-        if (roll < 0.30f) return Subform::Moraine;
+        if (roll < moraineChance) return Subform::Moraine;
         break;
     default:
         break;
@@ -855,7 +872,7 @@ LandformShape evaluateLandform(
     for (size_t i = 0; i < subregions.count; ++i) {
         SoftCell const& sub = subregions.cells[i];
         float const weight = sub.weight * presence;
-        Subform const form = pickSubform(kind, sub, worldSeed, horizontalScale);
+        Subform const form = pickSubform(kind, sub, traits.climate, worldSeed, horizontalScale);
         if (form != Subform::Ordinary) {
             LandformShape shape{};
             switch (form) {
