@@ -1,0 +1,259 @@
+#include "Debug/TerrainDebugCmd.h"
+
+#include "Config/ConfigManager.h"
+#include "Core/WorldContext.h"
+#include "WorldGen/End/EndOverhaul.h"
+#include "WorldGen/Nether/NetherOverhaul.h"
+#include "WorldGen/Overworld/CaveOverhaul.h"
+#include "WorldGen/Overworld/MacroTerrain.h"
+#include "ll/api/command/CommandHandle.h"
+#include "ll/api/command/CommandRegistrar.h"
+#include "ll/api/command/runtime/ParamKind.h"
+#include "ll/api/command/runtime/RuntimeCommand.h"
+#include "ll/api/command/runtime/RuntimeOverload.h"
+#include "ll/api/event/EventBus.h"
+#include "ll/api/event/ListenerBase.h"
+#include "ll/api/event/server/ServerStartedEvent.h"
+#include "ll/api/service/GamingStatus.h"
+#include "mc/server/commands/CommandOrigin.h"
+#include "mc/server/commands/CommandOutput.h"
+#include "mc/server/commands/CommandPermissionLevel.h"
+#include "mc/world/level/BlockPos.h"
+#include "mod/Entry.h"
+#include "mod/Global.h"
+#include <fmt/format.h>
+#include <string>
+#include <utility>
+
+namespace terra_reshape::debug {
+
+namespace {
+
+ll::event::ListenerPtr gServerStartedListener;
+
+void registerCommandsNow() {
+    auto& registrar = ll::command::CommandRegistrar::getServerInstance();
+    auto& cmd       = registrar.getOrCreateCommand(
+        "terra",
+        "TerraReshape terrain diagnostic & preset controls",
+        CommandPermissionLevel::GameDirectors
+    );
+
+    // /terra status
+    cmd.runtimeOverload().text("status").execute(
+        [](CommandOrigin const&, CommandOutput& output, ll::command::RuntimeCommand const&) {
+            auto const snapshot = ConfigManager::getInstance().snapshot();
+            auto const& config = *snapshot;
+            auto const& ctx   = core::WorldContext::getInstance();
+            auto const  owTel = worldgen::getOverworldMacroTelemetry();
+            auto const  cvTel = worldgen::getOverworldCaveTelemetry();
+            auto const  ntTel = worldgen::getNetherTelemetry();
+            auto const  edTel = worldgen::getEndTelemetry();
+            output.success(fmt::format(
+                "[TerraReshape] enabled={} preset={}\n"
+                "  Hooks: OW_Macro={} OW_Caves={} Nether={} End={}\n"
+                "  OW_Macro: samples={} reshaped={} lastOffset={:.3f}->{:.3f} maxDelta={:.3f}\n"
+                "  OW_Caves: chunks={} cellsCarved={}\n"
+                "  Nether:   chunks={} blocksMod={} | End: islandSamples={} chunks={} blocksMod={}\n"
+                "  Seeds: Overworld={} Nether={} End={}\n"
+                "  Modules: overworld={} caves={} nether={} end={} decoration={}",
+                config.enabled,
+                config.preset,
+                worldgen::isOverworldMacroHookActive(),
+                worldgen::isOverworldCaveHookActive(),
+                worldgen::isNetherHookActive(),
+                worldgen::isEndHookActive(),
+                owTel.sampleCount,
+                owTel.reshapedCount,
+                owTel.lastVanillaOffset,
+                owTel.lastReshapedOffset,
+                owTel.maxOffsetDelta,
+                cvTel.chunksProcessed,
+                cvTel.cellsCarved,
+                ntTel.chunksProcessed,
+                ntTel.blocksModified,
+                edTel.islandSamples,
+                edTel.chunksLayered,
+                edTel.blocksModified,
+                ctx.latestSeed(core::DimensionKind::Overworld),
+                ctx.latestSeed(core::DimensionKind::Nether),
+                ctx.latestSeed(core::DimensionKind::TheEnd),
+                config.overworld.enabled,
+                config.caves.enabled,
+                config.nether.enabled,
+                config.end.enabled,
+                config.decoration.enabled
+            ));
+        }
+    );
+
+    // /terra info [vanillaOffset] [vanillaFactor]
+    cmd.runtimeOverload()
+        .text("info")
+        .optional("vanillaOffset", ll::command::ParamKind::Float)
+        .optional("vanillaFactor", ll::command::ParamKind::Float)
+        .execute([](CommandOrigin const& origin, CommandOutput& output, ll::command::RuntimeCommand const& runtime) {
+            BlockPos const pos  = origin.getBlockPosition();
+            uint64_t const seed = core::WorldContext::getInstance().latestSeed(core::DimensionKind::Overworld);
+
+            float vOffset = -0.35f;
+            // 原版缓存使用已乘 128 的 factor，而非样条的原始值。
+            float vFactor = 3.5f * 128.0f;
+            if (runtime["vanillaOffset"].hold(ll::command::ParamKind::Float)) {
+                vOffset = runtime["vanillaOffset"].get<ll::command::ParamKind::Float>();
+            }
+            if (runtime["vanillaFactor"].hold(ll::command::ParamKind::Float)) {
+                vFactor = runtime["vanillaFactor"].get<ll::command::ParamKind::Float>();
+            }
+
+            auto const config = ConfigManager::getInstance().snapshot();
+            auto const eval = worldgen::evaluateOverworldMacro(*config, pos.x, pos.z, seed, vOffset, vFactor, 0.0f);
+            int const  baseY = worldgen::estimatePreliminarySurfaceY(eval.vanillaOffset, eval.vanillaFactor);
+            int const  newY  = worldgen::estimatePreliminarySurfaceY(eval.reshapedOffset, eval.reshapedFactor);
+
+            std::string landforms;
+            for (size_t i = 0; i < worldgen::kLandformCount; ++i) {
+                if (eval.landforms[i] >= 0.05f) {
+                    landforms += fmt::format(
+                        "{}{}={:.2f}",
+                        landforms.empty() ? "" : " ",
+                        worldgen::landformName(static_cast<worldgen::Landform>(i)),
+                        eval.landforms[i]
+                    );
+                }
+            }
+
+            // 各贡献分区：地貌/变体/振幅/尺度/权重（权重已计入原版亲和度）。
+            std::string cells;
+            for (size_t i = 0; i < eval.cells.count; ++i) {
+                auto const& cell = eval.cells.cells[i];
+                if (cell.weight < 0.05f) {
+                    continue;
+                }
+                cells += fmt::format(
+                    "{}{}#{} a={:.2f} s={:.2f} w={:.2f}",
+                    cells.empty() ? "" : " | ",
+                    worldgen::landformName(cell.kind),
+                    // 与 Landforms.cpp 中各地貌的变体数一致。
+                    cell.traits.variant
+                        % (cell.kind == worldgen::Landform::Hills || cell.kind == worldgen::Landform::Alpine ? 3u : 2u),
+                    cell.traits.amplitude,
+                    cell.traits.scale,
+                    cell.weight
+                );
+            }
+
+            std::string coast;
+            for (size_t i = 0; i < worldgen::kCoastStyleCount; ++i) {
+                if (eval.coast[i] >= 0.05f) {
+                    coast += fmt::format(
+                        "{}{}={:.2f}",
+                        coast.empty() ? "" : " ",
+                        worldgen::coastStyleName(static_cast<worldgen::CoastStyle>(i)),
+                        eval.coast[i]
+                    );
+                }
+            }
+
+            auto const probe = worldgen::probeLandformSurface(*config, pos.x, pos.z, seed, vOffset);
+
+            output.success(fmt::format(
+                "[TerraReshape] Pos=({}, {}, {}) Seed={}\n"
+                "  Landforms: {}\n"
+                "  Cells: {}\n"
+                "  Coast: {} | CoastDelta={:+.3f} FjordCut=-{:.3f}\n"
+                "  Surface probe: dominant={} nonVanilla={:.2f} volcanic={:.2f} crater={:.2f}\n"
+                "  InlandMask={:.2f} ReliefGate={:.2f} | MacroElev={:+.3f} Landform={:+.3f} Canyon=-{:.3f}\n"
+                "  Offset: {:.3f} -> {:.3f} | Factor: {:.3f} -> {:.3f} | Jag: {:.3f} -> {:.3f}\n"
+                "  Est. PrelimY (ref input): {} -> {} ({:+d} blocks)",
+                pos.x,
+                pos.y,
+                pos.z,
+                seed,
+                landforms,
+                cells.empty() ? "-" : cells,
+                coast.empty() ? "-" : coast,
+                eval.coastDelta,
+                eval.fjordCut,
+                worldgen::landformName(probe.dominant),
+                probe.nonVanilla,
+                probe.volcanic,
+                probe.crater,
+                eval.inlandMask,
+                eval.reliefGate,
+                eval.macroElevation,
+                eval.landformDelta,
+                eval.canyonCut,
+                eval.vanillaOffset,
+                eval.reshapedOffset,
+                eval.vanillaFactor,
+                eval.reshapedFactor,
+                eval.vanillaJag,
+                eval.reshapedJag,
+                baseY,
+                newY,
+                newY - baseY
+            ));
+        });
+
+    // /terra preset <name>
+    cmd.runtimeOverload()
+        .text("preset")
+        .required("name", ll::command::ParamKind::String)
+        .execute([](CommandOrigin const&, CommandOutput& output, ll::command::RuntimeCommand const& runtime) {
+            std::string const& name = runtime["name"].get<ll::command::ParamKind::String>();
+            auto& manager = ConfigManager::getInstance();
+            Config next = *manager.snapshot();
+            if (!worldgen::applyTerrainPreset(next, name)) {
+                output.error("Unknown preset '{}'. Available: vanilla_plus, grand, extreme", name);
+                return;
+            }
+            manager.publish(std::move(next));
+            manager.save();
+            output.success("Applied preset '{}' and saved config (applies to newly generated chunks).", name);
+        });
+
+    // /terra reload
+    cmd.runtimeOverload().text("reload").execute(
+        [](CommandOrigin const&, CommandOutput& output, ll::command::RuntimeCommand const&) {
+            auto configPath = Entry::getInstance().getSelf().getConfigDir() / "config.jsonc";
+            configPath.make_preferred();
+            if (!ConfigManager::getInstance().load(configPath)) {
+                output.error("Failed to reload config.jsonc; check server log for details.");
+                return;
+            }
+            auto const config = ConfigManager::getInstance().snapshot();
+            output.success(
+                "Reloaded config.jsonc (enabled={}, preset={}; applies to newly generated chunks).",
+                config->enabled,
+                config->preset
+            );
+        }
+    );
+
+    logger.info("Registered /terra command (status | info | preset | reload).");
+}
+
+} // namespace
+
+void registerTerrainCommands() {
+    if (ll::getGamingStatus() == ll::GamingStatus::Running) {
+        registerCommandsNow();
+        return;
+    }
+    auto& bus = ll::event::EventBus::getInstance();
+    if (!gServerStartedListener) {
+        gServerStartedListener = bus.emplaceListener<ll::event::ServerStartedEvent>(
+            [](ll::event::ServerStartedEvent&) { registerCommandsNow(); }
+        );
+    }
+}
+
+void unregisterTerrainCommands() {
+    if (gServerStartedListener) {
+        ll::event::EventBus::getInstance().removeListener(gServerStartedListener);
+        gServerStartedListener.reset();
+    }
+}
+
+} // namespace terra_reshape::debug

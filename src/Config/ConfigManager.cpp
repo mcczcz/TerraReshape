@@ -194,7 +194,7 @@ ConfigManager& ConfigManager::getInstance() {
     return instance;
 }
 
-ConfigManager::ConfigManager() : mConfig(std::make_unique<Config>()) {}
+ConfigManager::ConfigManager() : mConfig(std::make_shared<Config const>()) {}
 
 ConfigManager::~ConfigManager() = default;
 
@@ -207,7 +207,7 @@ bool ConfigManager::load(const std::filesystem::path& path) {
         if (!save()) {
             return false;
         }
-        logger.setLevel(mConfig->logLevel);
+        logger.setLevel(snapshot()->logLevel);
         return true;
     }
 
@@ -215,11 +215,12 @@ bool ConfigManager::load(const std::filesystem::path& path) {
     file.close();
 
     nlohmann::json user_json;
+    Config next;
     try {
         // 解析用户配置，允许注释
         user_json = nlohmann::json::parse(content, nullptr, true, true);
         // 填充内存中的配置对象。缺失的键将从结构体定义中获取默认值。
-        *mConfig = user_json.get<Config>();
+        next = user_json.get<Config>();
     } catch (const nlohmann::json::exception& e) {
         logger.error(tr("config.parse_error", e.what()));
         return false;
@@ -267,14 +268,15 @@ bool ConfigManager::load(const std::filesystem::path& path) {
             }
         }
     }
-    logger.setLevel(mConfig->logLevel);
+    logger.setLevel(next.logLevel);
+    publish(std::move(next));
 
     return true;
 }
 
 bool ConfigManager::save() {
     try {
-        const std::string content = nlohmann::json(*mConfig).dump(4);
+        const std::string content = nlohmann::json(*snapshot()).dump(4);
         auto              tempPath = mConfigPath;
         tempPath += ".tmp";
 
@@ -296,8 +298,10 @@ bool ConfigManager::save() {
 }
 
 
-Config& ConfigManager::get() { return *mConfig; }
+std::shared_ptr<Config const> ConfigManager::snapshot() const { return mConfig.load(); }
 
-const Config& ConfigManager::get() const { return *mConfig; }
+void ConfigManager::publish(Config config) {
+    mConfig.store(std::make_shared<Config const>(std::move(config)));
+}
 
 } // namespace terra_reshape

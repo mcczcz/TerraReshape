@@ -13,6 +13,7 @@
 #include "mc/world/level/block/registry/BlockTypeRegistry.h"
 #include "mc/world/level/biome/Biome.h"
 #include "mc/world/level/chunk/LevelChunk.h"
+#include "mc/world/level/levelgen/synth/OverworldNoises3d.h"
 #include "mc/world/level/levelgen/v1/OverworldGeneratorMultinoise.h"
 
 #include <algorithm>
@@ -295,12 +296,13 @@ struct ColumnInfo {
 
 class ChunkDecorator {
 public:
-    ChunkDecorator(::LevelChunk& chunk, ::BlockSource& region, uint64_t seed, OverworldNoises3d const* noises)
+    ChunkDecorator(::LevelChunk& chunk, ::BlockSource& region, uint64_t seed, OverworldNoises3d const* noises, Config const& config)
     : mChunk(chunk),
       mRegion(region),
       mPal(palette()),
       mSeed(seed),
       mNoises(noises),
+      mConfig(config),
       mMinY(chunk.mMin->y),
       mMinX(chunk.mPosition->x * 16),
       mMinZ(chunk.mPosition->z * 16),
@@ -330,6 +332,7 @@ private:
     Palette const& mPal;
     uint64_t       mSeed;
     OverworldNoises3d const* mNoises;
+    Config const&  mConfig;
     int            mMinY;
     int            mMinX;
     int            mMinZ;
@@ -383,9 +386,12 @@ private:
 
     void scanColumns() {
         std::array<LandformSurfaceProbe, 25> grid{};
-        for (int i = 0; i < 5; ++i) {
-            for (int j = 0; j < 5; ++j) {
-                grid[i * 5 + j] = probeLandformSurface(mMinX + 4 * i, mMinZ + 4 * j, mSeed);
+        if (mNoises && mConfig.overworld.enabled && mConfig.landforms.enabled) {
+            for (int i = 0; i < 5; ++i) {
+                for (int j = 0; j < 5; ++j) {
+                    float const offset = mNoises->computeNoiseValues({mChunkX * 4 + i, mChunkZ * 4 + j}).offset;
+                    grid[i * 5 + j] = probeLandformSurface(mConfig, mMinX + 4 * i, mMinZ + 4 * j, mSeed, offset);
+                }
             }
         }
         for (int x = 0; x < 16; ++x) {
@@ -462,7 +468,7 @@ private:
     }
 
     [[nodiscard]] float snowLineAt(int x, int z) const {
-        return static_cast<float>(config.decoration.snowLineY) + 16.0f * noiseAt(x, z, 70.0, 0xDEC0002ull);
+        return static_cast<float>(mConfig.decoration.snowLineY) + 16.0f * noiseAt(x, z, 70.0, 0xDEC0002ull);
     }
 
     [[nodiscard]] static bool isSteepProvince(LandformSurfaceProbe const& probe) {
@@ -497,7 +503,7 @@ private:
     }
 
     void decorateColumn(int x, int z) {
-        auto const& dcfg = config.decoration;
+        auto const& dcfg = mConfig.decoration;
         ColumnInfo const& c = mCols[idx(x, z)];
         if (!c.valid || c.liquid) {
             return;
@@ -680,7 +686,8 @@ private:
 
     void removeHighTrees(int x, int z) {
         auto const& c = col(x, z);
-        if (!c.valid || c.canopy <= c.y || c.y < config.decoration.rockLineY + 15.0f * noiseAt(x, z, 115.0, 0xD301u)) return;
+        if (!c.valid || c.canopy <= c.y || isHighlandBiome(c.biome)) return;
+        if (c.y < mConfig.decoration.rockLineY + 15.0f * noiseAt(x, z, 115.0, 0xD301u)) return;
         auto const* air = findAir();
         if (!air) return;
         bool canopy = false;
@@ -692,8 +699,8 @@ private:
     }
 
     bool fillLake(int x, int z) {
-        if (!config.overworld.enabled || !mPal.water) return false;
-        LakeColumn const lake = lakeAt(mMinX + x, mMinZ + z, mSeed, config.decoration.tarnChance, mNoises);
+        if (!mConfig.overworld.enabled || !mPal.water) return false;
+        LakeColumn const lake = lakeAt(mMinX + x, mMinZ + z, mSeed, mConfig.decoration.tarnChance, mNoises);
         if (!lake.interior || lake.bedY >= lake.level) return false;
         // 只填地表至水位之间的空气，避免给湖床下的洞穴灌水。
         auto const& c = col(x, z);
@@ -724,7 +731,7 @@ private:
     // 崖壁瀑布：在落差 ≥ 8 的崖顶列，于崖面下两格处放一个水源，三面与上方均为实心岩体，只从崖面流出。
     // 火山锥上改为熔岩瀑布。
     void placeWaterfall() {
-        auto const& dcfg = config.decoration;
+        auto const& dcfg = mConfig.decoration;
         uint32_t const h = chunkHash(2);
         if (static_cast<int>(h % 100) >= dcfg.waterfallChance) {
             return;
@@ -795,11 +802,12 @@ LL_TYPE_INSTANCE_HOOK(
     ::Random& random
 ) {
     origin(biome, chunk, region, random);
-    if (config.enabled && config.decoration.enabled) {
+    auto const config = ConfigManager::getInstance().snapshot();
+    if (config->enabled && config->decoration.enabled) {
         auto const& ctx     = core::WorldContext::getInstance();
         auto const  binding = ctx.find(this);
         uint64_t const seed = binding ? binding->seed : ctx.latestSeed(core::DimensionKind::Overworld);
-        ChunkDecorator{chunk, region, seed, binding ? binding->noises : nullptr}.run();
+        ChunkDecorator{chunk, region, seed, binding ? binding->noises : nullptr, *config}.run();
     }
 }
 

@@ -3,7 +3,11 @@
 #include "Core/HookResolver.h"
 #include "Core/Signatures.h"
 #include "ll/api/memory/Hook.h"
+#include "ll/api/service/Bedrock.h"
+#include "mc/world/level/Level.h"
 #include "mc/world/level/LevelSeed64.h"
+#include "mc/world/level/dimension/Dimension.h"
+#include "mc/world/level/dimension/VanillaDimensions.h"
 #include "mc/world/level/levelgen/v1/NetherGenerator.h"
 #include "mc/world/level/levelgen/v1/OverworldGeneratorMultinoise.h"
 #include "mc/world/level/levelgen/v1/TheEndGenerator.h"
@@ -28,6 +32,16 @@ void logVtableCheck(char const* dimName, void const* instance, signatures::Targe
     }
 }
 
+void bindOverworld(OverworldGeneratorMultinoise& generator, uint64_t seed) {
+    auto& ctx = WorldContext::getInstance();
+    auto const* noises = generator.mNoises->has_value() ? &(*generator.mNoises)->mCommonNoise.get() : nullptr;
+    GeneratorBinding const binding{seed, DimensionKind::Overworld, noises};
+    ctx.registerGenerator(&generator, seed, DimensionKind::Overworld, noises);
+    ctx.registerAuxPointer(noises, binding);
+    ctx.registerAuxPointer(generator.mChunkBlenderFactory.get(), binding);
+    ctx.registerAuxPointer(generator.mFixedChunkBlender.get(), binding);
+}
+
 LL_TYPE_INSTANCE_HOOK(
     OverworldCtorHook,
     ::ll::memory::HookPriority::Normal,
@@ -40,21 +54,8 @@ LL_TYPE_INSTANCE_HOOK(
 ) {
     void* result = origin(dimension, seed, biomeOverride);
 
-    auto&          ctx = WorldContext::getInstance();
     uint64_t const s64 = seed.mValue;
-    auto const* noises = mNoises->has_value() ? &(*mNoises)->mCommonNoise.get() : nullptr;
-    GeneratorBinding const binding{s64, DimensionKind::Overworld, noises};
-    ctx.registerGenerator(this, s64, DimensionKind::Overworld, noises);
-
-    if (mNoises->has_value()) {
-        ctx.registerAuxPointer(noises, binding);
-    }
-    if (mChunkBlenderFactory.get()) {
-        ctx.registerAuxPointer(mChunkBlenderFactory.get(), binding);
-    }
-    if (mFixedChunkBlender.get()) {
-        ctx.registerAuxPointer(mFixedChunkBlender.get(), binding);
-    }
+    bindOverworld(*this, s64);
 
     if (!gOverworldVtableLogged.exchange(true)) {
         logVtableCheck("Overworld", this, signatures::kOverworldGenerateDensityCellsVirtual);
@@ -180,6 +181,41 @@ void registerWorldContextHooks() {
     OverworldCtorHook::hook();
     NetherCtorHook::hook();
     TheEndCtorHook::hook();
+}
+
+void bindLoadedGenerators() {
+    auto level = ll::service::getLevel();
+    if (!level) return;
+
+    auto& ctx = WorldContext::getInstance();
+    auto overworld = level->getDimension(VanillaDimensions::Overworld()).lock();
+    if (overworld) {
+        auto* generator = overworld->mWorldGenerator;
+        if (generator && !ctx.find(generator)) {
+            // 超平坦等生成器也在主世界。通过基类共有的装饰虚函数识别多噪声生成器。
+            auto const slot = ll::memory::getVtableIndex(
+                ll::memory::toFuncPtr(&WorldGenerator::decorateWorldGenPostProcess)
+            );
+            auto const seed = level->getLevelSeed64();
+            if (slot && (*reinterpret_cast<void***>(generator))[*slot]
+                        == ll::memory::toFuncPtr(&OverworldGeneratorMultinoise::$decorateWorldGenPostProcess)) {
+                bindOverworld(*static_cast<OverworldGeneratorMultinoise*>(generator), seed.mValue);
+            } else {
+                ctx.registerGenerator(generator, seed.mValue, DimensionKind::Overworld);
+            }
+        }
+    }
+
+    auto bindDimension = [&](DimensionType id, DimensionKind kind) {
+        auto dimension = level->getDimension(id).lock();
+        if (!dimension) return;
+        auto* generator = dimension->mWorldGenerator;
+        if (generator && !ctx.find(generator)) {
+            ctx.registerGenerator(generator, level->getSeed(), kind);
+        }
+    };
+    bindDimension(VanillaDimensions::Nether(), DimensionKind::Nether);
+    bindDimension(VanillaDimensions::TheEnd(), DimensionKind::TheEnd);
 }
 
 void unregisterWorldContextHooks() {

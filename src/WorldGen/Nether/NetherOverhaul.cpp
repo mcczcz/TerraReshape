@@ -55,8 +55,9 @@ void netherPrepareDetour(
 ) {
     gOrigNetherPrepare(self, box, chunkPos, zxHeights, factorInBeardsAndShavers);
 
-    auto const& cfg = config.nether;
-    if (!config.enabled || !cfg.enabled || !box || !chunkPos) {
+    auto const config = ConfigManager::getInstance().snapshot();
+    auto const& cfg = config->nether;
+    if (!config->enabled || !cfg.enabled || !box || !chunkPos) {
         return;
     }
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Config.h"
+#include <atomic>
 #include <filesystem>
 #include <memory>
 
@@ -11,8 +12,8 @@ public:
     static ConfigManager& getInstance();
     bool                  load(const std::filesystem::path& path);
     bool                  save();
-    Config&               get();
-    const Config&         get() const;
+    std::shared_ptr<Config const> snapshot() const;
+    void publish(Config config);
 
 private:
     ConfigManager();
@@ -23,7 +24,7 @@ private:
     ConfigManager(ConfigManager&&)                 = delete;
     ConfigManager& operator=(ConfigManager&&)      = delete;
 
-    std::unique_ptr<Config> mConfig;
+    std::atomic<std::shared_ptr<Config const>> mConfig;
     std::filesystem::path   mConfigPath;
 };
 

@@ -58,8 +58,9 @@ LL_TYPE_INSTANCE_HOOK(
 ) {
     float const vanilla = origin(chunkX, chunkZ, cellOffsetX, cellOffsetZ);
 
-    auto const& cfg = config.end;
-    if (!config.enabled || !cfg.enabled || cfg.outerIslandBoost <= 0.0f) {
+    auto const config = ConfigManager::getInstance().snapshot();
+    auto const& cfg = config->end;
+    if (!config->enabled || !cfg.enabled || cfg.outerIslandBoost <= 0.0f) {
         return vanilla;
     }
 
@@ -95,8 +96,9 @@ void endPrepareDetour(
 ) {
     gOrigEndPrepare(self, box, chunkPos, zxHeights, factorInBeardsAndShavers);
 
-    auto const& cfg = config.end;
-    if (!config.enabled || !cfg.enabled || cfg.verticalLayering <= 0.0f || !box || !chunkPos) {
+    auto const config = ConfigManager::getInstance().snapshot();
+    auto const& cfg = config->end;
+    if (!config->enabled || !cfg.enabled || cfg.verticalLayering <= 0.0f || !box || !chunkPos) {
         return;
     }
 

@@ -72,6 +72,23 @@ warpLandformCoords(int worldBlockX, int worldBlockZ, uint64_t worldSeed, float h
     return noise::domainWarp2D(sx, sz, noise::deriveSeed(worldSeed, 0xA11CE01ull), 1.0 / 1600.0, 100.0);
 }
 
+struct InlandMasks {
+    float inland;
+    float relief;
+};
+
+InlandMasks inlandMasks(float vanillaOffset, OverworldMacroConfig const& cfg) noexcept {
+    float const lo = std::min(cfg.oceanProtectionMin, cfg.oceanProtectionMax - 0.01f);
+    float const hi = std::max(cfg.oceanProtectionMax, lo + 0.01f);
+    return {noise::smootherstep(lo, hi, vanillaOffset), noise::smootherstep(lo, hi + 0.03f, vanillaOffset)};
+}
+
+LandformSample sampleInlandLandforms(int x, int z, uint64_t seed, float offset, LandformConfig const& cfg, float scale) noexcept {
+    auto sample = sampleLandforms(x, z, seed, cfg, scale);
+    applyTerrainAffinity(sample, offset, cfg);
+    return sample;
+}
+
 core::DynamicHook     gAttenuateHook;
 AttenuateFn           gOrigAttenuate = nullptr;
 std::atomic<uint64_t> gSampleCounter{0};
@@ -102,7 +119,8 @@ RawTerrainInfo* attenuateDetour(
     void const*           testFixedChunkBlender,
     void*                 chunkBlenderFactory
 ) {
-    if (!config.enabled || !config.overworld.enabled || !defaultTerrainInfo) {
+    auto const config = ConfigManager::getInstance().snapshot();
+    if (!config->enabled || !config->overworld.enabled || !defaultTerrainInfo) {
         return gOrigAttenuate(outResult, packedQuartPos, defaultTerrainInfo, testFixedChunkBlender, chunkBlenderFactory);
     }
 
@@ -111,6 +129,7 @@ RawTerrainInfo* attenuateDetour(
     auto const binding = resolveOverworld(testFixedChunkBlender, chunkBlenderFactory);
 
     MacroTerrainEval const eval = evaluateOverworldMacro(
+        *config,
         quartX * 4,
         quartZ * 4,
         binding.seed,
@@ -138,6 +157,7 @@ RawTerrainInfo* attenuateDetour(
 } // namespace
 
 MacroTerrainEval evaluateOverworldMacro(
+    Config const& config,
     int      worldBlockX,
     int      worldBlockZ,
     uint64_t worldSeed,
@@ -163,11 +183,7 @@ MacroTerrainEval evaluateOverworldMacro(
     // Verified from OverworldGeneratorMultinoise::_generateDensityCellsForChunk (0x1485E51B8):
     //   surfaceY ~= 128 * (1 + offset)
     //   deep ocean: -1.0..-0.70, shallow ocean: -0.68..-0.52, coast: -0.50..-0.44, plains: -0.43..-0.28.
-    float const protectMin = std::min(cfg.oceanProtectionMin, cfg.oceanProtectionMax - 0.01f);
-    float const protectMax = std::max(cfg.oceanProtectionMax, protectMin + 0.01f);
-    float const inlandMask = noise::smootherstep(protectMin, protectMax, vanillaOffset);
-    // 山、台地、峰林、盆地等大地貌再多一段过渡，避免紧贴海岸线直接拔起或下陷。
-    float const reliefGate = noise::smootherstep(protectMin, protectMax + 0.03f, vanillaOffset);
+    auto const [inlandMask, reliefGate] = inlandMasks(vanillaOffset, cfg);
     out.inlandMask         = inlandMask;
     out.reliefGate         = reliefGate;
 
@@ -209,8 +225,7 @@ MacroTerrainEval evaluateOverworldMacro(
     if (inlandMask > 1e-4f) {
         // 所有地貌都以原版 offset 为基准叠加增量：原版的平原、河谷、沼泽、山峰都保留，
         // 只在其上按地貌分区改变起伏，不再把内陆压成同一基面。
-        LandformSample sample = sampleLandforms(worldBlockX, worldBlockZ, worldSeed, config.landforms, hScale);
-        applyTerrainAffinity(sample, vanillaOffset, config.landforms);
+        auto const sample = sampleInlandLandforms(worldBlockX, worldBlockZ, worldSeed, vanillaOffset, config.landforms, hScale);
         LandformWeights const& weights = sample.weights;
         out.landforms                  = weights;
         out.cells                      = sample;
@@ -335,13 +350,17 @@ MacroTerrainEval evaluateOverworldMacro(
     return out;
 }
 
-LandformSurfaceProbe probeLandformSurface(int worldBlockX, int worldBlockZ, uint64_t worldSeed) noexcept {
+LandformSurfaceProbe probeLandformSurface(
+    Config const& config, int worldBlockX, int worldBlockZ, uint64_t worldSeed, float vanillaOffset
+) noexcept {
     LandformSurfaceProbe probe{};
-    if (!config.enabled || !config.overworld.enabled || !config.landforms.enabled) {
+    if (!config.enabled || !config.overworld.enabled || !config.landforms.enabled
+        || inlandMasks(vanillaOffset, config.overworld).inland <= 1e-4f) {
+        probe.weights[static_cast<size_t>(Landform::Vanilla)] = 1.0f;
         return probe;
     }
     float const          hScale = std::max(0.25f, config.overworld.continentScale);
-    LandformSample const sample = sampleLandforms(worldBlockX, worldBlockZ, worldSeed, config.landforms, hScale);
+    auto const sample = sampleInlandLandforms(worldBlockX, worldBlockZ, worldSeed, vanillaOffset, config.landforms, hScale);
     probe.dominant              = dominantLandform(sample.weights);
     probe.weights               = sample.weights;
     probe.nonVanilla            = 1.0f - sample.weights[static_cast<size_t>(Landform::Vanilla)];
@@ -391,7 +410,7 @@ int estimatePreliminarySurfaceY(float offset, float factor, int minY, int maxY) 
     return minY;
 }
 
-bool applyTerrainPreset(std::string_view presetName) noexcept {
+bool applyTerrainPreset(Config& config, std::string_view presetName) {
     auto& ow = config.overworld;
     auto& lf = config.landforms;
     auto& co = config.coast;

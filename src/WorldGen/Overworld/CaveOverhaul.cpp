@@ -66,8 +66,9 @@ float* generateDensityDetour(
 ) {
     float* result = gOrigGenDensity(self, outCells, chunkPos, noiseCache, noodleCavifier, oreVeinifier);
 
-    auto const& cfg = config.caves;
-    if (!config.enabled || !cfg.enabled || !result || !chunkPos) {
+    auto const config = ConfigManager::getInstance().snapshot();
+    auto const& cfg = config->caves;
+    if (!config->enabled || !cfg.enabled || !result || !chunkPos) {
         return result;
     }
 

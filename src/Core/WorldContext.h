@@ -45,6 +45,7 @@ private:
 };
 
 void registerWorldContextHooks();
+void bindLoadedGenerators();
 void unregisterWorldContextHooks();
 
 } // namespace terra_reshape::core

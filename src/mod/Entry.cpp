@@ -15,7 +15,6 @@
 
 namespace terra_reshape {
 ll::io::Logger& logger = Entry::getInstance().getSelf().getLogger();
-Config&         config = ConfigManager::getInstance().get();
 
 Entry& Entry::getInstance() {
     static Entry instance;
@@ -46,7 +45,7 @@ bool Entry::load() {
         getSelf().getLogger().error(tr("config.load_error"));
         return false;
     }
-    I18n::getInstance().setLanguage(config.language);
+    I18n::getInstance().setLanguage(ConfigManager::getInstance().snapshot()->language);
     // 生成器在模组 enable 前构造，提前绑定两条高度路径共用的原版噪声。
     core::registerWorldContextHooks();
 
@@ -56,6 +55,7 @@ bool Entry::load() {
 
 bool Entry::enable() {
     getSelf().getLogger().debug("Enabling...");
+    core::bindLoadedGenerators();
     core::logSignatureDiagnostics();
     worldgen::registerOverworldMacroHooks();
     worldgen::registerOverworldCaveHooks();

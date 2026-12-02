@@ -28,7 +28,7 @@ struct MacroTerrainEval {
     CoastWeights    coast{};
 };
 
-// 地表装饰用的地貌探针：不依赖原版 offset（亲和度不计入），只给出几何意义上的分区与火山信息。
+// 地表装饰与地形塑形使用相同的原版 offset 和地貌亲和度。
 struct LandformSurfaceProbe {
     Landform dominant   = Landform::Vanilla;
     float    nonVanilla = 0.0f;
@@ -42,7 +42,9 @@ struct LandformSurfaceProbe {
     LandformWeights weights{};
 };
 
-[[nodiscard]] LandformSurfaceProbe probeLandformSurface(int worldBlockX, int worldBlockZ, uint64_t worldSeed) noexcept;
+[[nodiscard]] LandformSurfaceProbe probeLandformSurface(
+    Config const& config, int worldBlockX, int worldBlockZ, uint64_t worldSeed, float vanillaOffset
+) noexcept;
 
 struct MacroTerrainTelemetry {
     uint64_t sampleCount       = 0;
@@ -54,6 +56,7 @@ struct MacroTerrainTelemetry {
 
 // Pure deterministic macro-terrain shaping transform for a 2D quart coordinate (block = quart * 4).
 [[nodiscard]] MacroTerrainEval evaluateOverworldMacro(
+    Config const& config,
     int      worldBlockX,
     int      worldBlockZ,
     uint64_t worldSeed,
@@ -66,8 +69,7 @@ struct MacroTerrainTelemetry {
 // Estimate preliminary surface Y from (offset, factor) using the vanilla BDS formula.
 [[nodiscard]] int estimatePreliminarySurfaceY(float offset, float factor, int minY = -64, int maxY = 320) noexcept;
 
-// Apply named preset ("vanilla_plus", "grand", "extreme") to the live config. Returns false if unknown.
-bool applyTerrainPreset(std::string_view presetName) noexcept;
+bool applyTerrainPreset(Config& config, std::string_view presetName);
 
 void registerOverworldMacroHooks();
 void unregisterOverworldMacroHooks();
