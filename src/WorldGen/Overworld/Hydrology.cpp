@@ -1,16 +1,8 @@
 #include "WorldGen/Overworld/Hydrology.h"
 
 #include "Core/Noise/Noise.h"
-#include "mc/world/level/BlockPos.h"
-#include "mc/world/level/biome/TargetPoint.h"
-#include "mc/world/level/levelgen/synth/OverworldNoises3d.h"
 
 namespace terra_reshape::worldgen {
-
-float vanillaOffsetAt(OverworldNoises3d const& noises, int x, int z) noexcept {
-    // depth = 1 - Y/128 + offset；气候坐标以万分之一定点数返回。
-    return static_cast<float>(noises.sample({x, 128, z}).mDepth) * 0.0001f;
-}
 
 float riverValleyMask(OverworldNoises3d const& noises, int x, int z, float offset) noexcept {
     float const band = noise::smootherstep(-0.65f, -0.58f, offset) * (1.0f - noise::smootherstep(-0.27f, -0.20f, offset));

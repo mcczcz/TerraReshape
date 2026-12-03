@@ -76,3 +76,18 @@ target("TerraReshape")
             print("Copied lang folder to " .. lang_dst)
         end
     end)
+
+target("terrain-preview")
+    set_default(false)
+    set_kind("binary")
+    set_languages("c++20")
+    set_toolchains("clang-cl")
+    set_exceptions("cxx")
+    add_defines("NOMINMAX", "UNICODE", "_UNICODE")
+    add_cxflags("/utf-8")
+    add_packages("levilamina", {links = {}})
+    add_syslinks("gdiplus")
+    add_includedirs("src")
+    add_files("tools/preview/*.cpp", "src/Core/Noise/Noise.cpp")
+    add_files("src/WorldGen/Overworld/Landforms.cpp", "src/WorldGen/Overworld/MacroTerrain.cpp",
+              "src/WorldGen/Overworld/Coastline.cpp", "src/WorldGen/Overworld/Hydrology.cpp")

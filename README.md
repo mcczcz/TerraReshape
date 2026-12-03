@@ -47,6 +47,29 @@
 
 地形改动只影响新生成的区块，已有山体不会自动改变。建议在新世界观察效果；在旧世界探索新区块时，新旧生成规则交界处可能出现高差。
 
+## 离线预览主世界地形
+
+在项目目录的 PowerShell 中运行以下命令。脚本使用本项目的 xmake 工具链构建预览程序，读取 `config.jsonc`，无需启动游戏或服务端。
+
+```powershell
+.\scripts\preview-terrain.ps1
+```
+
+默认种子为 42，中心为 X=0、Z=0，图像为 512×512 像素，每像素 4 格，北向朝上。输出目录为 `build/preview`。
+
+- `terrain.png` 用固定海拔色带和西北向光照显示宏观高度。蓝色表示估算高度低于海平面。
+- `surface.png` 用绿色表示低矮植被倾向，沙黄色表示裸地，红褐色表示孤丘坡脚落石。灰色表示这三项权重都很低。
+
+对比参数时，固定种子、中心和步长，给两次运行指定不同输出目录。
+
+```powershell
+.\scripts\preview-terrain.ps1 -Seed 42 -CenterX 512 -CenterZ 256 -Size 512 -Step 2 -Output build/before
+# 调整 config.jsonc 后再次生成
+.\scripts\preview-terrain.ps1 -Seed 42 -CenterX 512 -CenterZ 256 -Size 512 -Step 2 -Output build/after
+```
+
+也可以用 `-Config` 指向另一份 JSONC 配置。预览与模组共用主世界宏观塑形和地表权重代码，原版基础高度与气候使用按种子确定的近似值。图中显示宏观起伏和装饰权重，实际世界的三维密度、洞穴及逐方块装饰需要在基岩版中生成。
+
 ## 构建
 
 ```bash
