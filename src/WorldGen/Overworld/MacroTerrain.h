@@ -50,6 +50,9 @@ struct LandformSurfaceProbe {
     float    glacier    = 0.0f;
     float    badlands   = 0.0f;
     float    moraine    = 0.0f;
+    float    bare       = 0.0f;
+    float    scrub      = 0.0f;
+    float    talus      = 0.0f;
     float    foldRidge  = 0.0f;
     float    foldDip    = 0.0f;
     LandformWeights weights{};

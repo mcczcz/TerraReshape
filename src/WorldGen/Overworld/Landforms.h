@@ -84,6 +84,9 @@ struct LandformShape {
     float badlands    = 0.0f; // 劣地冲沟子区权重
     float gullyWall   = 0.0f; // 冲沟坡面，供地表密度侵蚀使用
     float moraine     = 0.0f;
+    float bare        = 0.0f; // 裸露地表覆盖度
+    float scrub       = 0.0f; // 低矮植被斑块覆盖度
+    float talus       = 0.0f; // 孤丘坡脚落石堆积强度
 };
 
 // 通用软 Voronoi：先域扭曲再取邻近格子，权重在截断处连续衰减到 0，最多保留 kMaxSoftCells 个。

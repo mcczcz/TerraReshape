@@ -353,6 +353,7 @@ private:
     int            mChunkZ;
 
     std::array<ColumnInfo, 18 * 18> mCols{};
+    std::array<LandformSurfaceProbe, 25> mProbeGrid{};
 
     [[nodiscard]] static int idx(int x, int z) { return (x + 1) * 18 + z + 1; }
 
@@ -401,12 +402,11 @@ private:
     }
 
     void scanColumns() {
-        std::array<LandformSurfaceProbe, 25> grid{};
         if (mNoises && mConfig.overworld.enabled && mConfig.landforms.enabled) {
             for (int i = 0; i < 5; ++i) {
                 for (int j = 0; j < 5; ++j) {
                     float const offset = mNoises->computeNoiseValues({mChunkX * 4 + i, mChunkZ * 4 + j}).offset;
-                    grid[i * 5 + j] = probeLandformSurface(mConfig, mMinX + 4 * i, mMinZ + 4 * j, mSeed, offset, mNoises);
+                    mProbeGrid[i * 5 + j] = probeLandformSurface(mConfig, mMinX + 4 * i, mMinZ + 4 * j, mSeed, offset, mNoises);
                 }
             }
         }
@@ -422,7 +422,7 @@ private:
                 for (int i = 0; i < 2; ++i) {
                     for (int j = 0; j < 2; ++j) {
                         float const w = (i ? fx : 1.0f - fx) * (j ? fz : 1.0f - fz);
-                        auto const& p = grid[(x / 4 + i) * 5 + z / 4 + j];
+                        auto const& p = mProbeGrid[(x / 4 + i) * 5 + z / 4 + j];
                         for (size_t k = 0; k < kLandformCount; ++k) c.probe.weights[k] += w * p.weights[k];
                         c.probe.nonVanilla += w * p.nonVanilla;
                         c.probe.volcanic += w * p.volcanic;
@@ -430,6 +430,9 @@ private:
                         c.probe.glacier += w * p.glacier;
                         c.probe.badlands += w * p.badlands;
                         c.probe.moraine += w * p.moraine;
+                        c.probe.bare += w * p.bare;
+                        c.probe.scrub += w * p.scrub;
+                        c.probe.talus += w * p.talus;
                         c.probe.foldRidge += w * p.foldRidge;
                         c.probe.foldDip += w * p.foldDip;
                     }
@@ -611,6 +614,7 @@ private:
         bool const reshaped = probe.nonVanilla > 0.5f;
 
         float const patch = noiseAt(x, z, 22.0, 0xD304u);
+        float const grassDensity = (1.0f - probe.bare) * (1.0f + probe.scrub);
         if (probe.dominant == Landform::Karst && (slope >= 2 || patch > 0.12f)) {
             auto const* block = slope <= 1 ? mPal.moss : (patch > 0.0f ? mPal.calcite : mPal.diorite);
             paint(x, y, z, 2, block, {&mPal.soil, &mPal.rock});
@@ -621,7 +625,8 @@ private:
             paint(x, y, z, 2, bed, {&mPal.soil});
             auto const above = pos(x, y + 1, z);
             if (mPal.shortGrass && patch < -0.1f && mRegion.getBlock(above).isAir()
-                && (hashAt(x, y, z, 0xD305u) % 5 == 0) && mPal.shortGrass->canSurvive(mRegion, above)) {
+                && noise::hashToUnit(hashAt(x, y, z, 0xD305u)) < 0.2f * grassDensity
+                && mPal.shortGrass->canSurvive(mRegion, above)) {
                 set(x, y + 1, z, *mPal.shortGrass);
             }
             return;
@@ -663,7 +668,7 @@ private:
 
         // 7. 平地补草。
         if (mPal.shortGrass && slope <= 1 && allowsGrass(c.biome) && &ground.getBlockType() == &mPal.grassBlock->getBlockType()
-            && static_cast<int>(placementRoll(worldX, worldZ, mSeed, c.biomeHash, 0x72u)) < dcfg.lowlandGrassChance) {
+            && placementRoll(worldX, worldZ, mSeed, c.biomeHash, 0x72u) < dcfg.lowlandGrassChance * grassDensity) {
             ::BlockPos const grassPos = pos(x, y + 1, z);
             if (mRegion.getBlock(grassPos).isAir() && mPal.shortGrass->canSurvive(mRegion, grassPos)) {
                 set(x, y + 1, z, *mPal.shortGrass);
@@ -755,7 +760,7 @@ private:
 
     void placeBoulder(int x, int z) {
         auto const& c = col(x, z);
-        if (!c.valid || c.liquid || (c.probe.dominant != Landform::Hills && c.probe.moraine < 0.4f)) return;
+        if (!c.valid || c.liquid) return;
         // 格点内抖动的中心与半径跨区块一致，噪声在中心处决定石堆是否成簇。
         int const wx = mMinX + x, wz = mMinZ + z;
         int const gx = static_cast<int>(std::floor(wx / 12.0)), gz = static_cast<int>(std::floor(wz / 12.0));
@@ -763,10 +768,18 @@ private:
         int const cx = gx * 12 + 3 + h % 6, cz = gz * 12 + 3 + noise::rehash(h, 1) % 6;
         int const size = 2 + noise::rehash(h, 2) % 3;
         float const d = std::hypot(static_cast<float>(wx - cx), static_cast<float>(wz - cz)) / (0.5f * size);
-        if (d >= 1.0f || noiseAt(cx - mMinX, cz - mMinZ, 76.0, 0xD303u) < 0.23f) return;
+        if (d >= 1.0f) return;
+        // 半径最多两格，中心最近的 4 格采样点必落在本区块的共享网格内。
+        int const i = (cx - mMinX + 2) / 4;
+        int const j = (cz - mMinZ + 2) / 4;
+        auto const& center = mProbeGrid[i * 5 + j];
+        bool const talusPile = noise::hashToUnit(noise::rehash(h, 3)) < center.talus;
+        if (!talusPile && ((center.dominant != Landform::Hills && center.moraine < 0.4f)
+            || noiseAt(cx - mMinX, cz - mMinZ, 76.0, 0xD303u) < 0.23f)) return;
         if (groundSlope(x, z) > 1 || nearBlockedColumn(x, z)) return;
-        auto const* stone = (h & 1u) ? mPal.mossyCobble : mPal.cobble;
-        int const height = static_cast<int>(std::ceil(size * (1.0f - d * d)));
+        auto const* stone = !talusPile && (h & 1u) ? mPal.mossyCobble : mPal.cobble;
+        float const peak = talusPile ? 1.0f + size * center.talus : static_cast<float>(size);
+        int const height = static_cast<int>(std::ceil(peak * (1.0f - d * d)));
         if (!stone || c.y + height >= mRegion.getMaxHeight()) return;
         for (int y = c.y + 1; y <= c.y + height && blockAt(x, y, z).isAir(); ++y) set(x, y, z, *stone);
     }

@@ -111,6 +111,24 @@ struct Uv {
     }
 }
 
+[[nodiscard]] float climateBlendFactor(Landform kind, ProvinceClimate const& climate) noexcept {
+    switch (kind) {
+    case Landform::Alpine:
+        return 0.7f + 0.8f * climate.cold;
+    case Landform::Hills:
+        return 0.8f + (0.4f + 0.3f * climate.wet) * (1.0f - climate.cold);
+    case Landform::Karst:
+    case Landform::Basin:
+        return 0.85f + 0.55f * climate.wet;
+    case Landform::Plateau:
+    case Landform::Butte:
+    case Landform::Cuesta:
+        return 0.85f + 0.55f * climate.hotDry;
+    default:
+        return 1.0f;
+    }
+}
+
 [[nodiscard]] LandformShape shapeHills(LandformTraits const& t, double wx, double wz, LandformConfig const& cfg) noexcept {
     LandformShape shape{};
     double const  L   = 420.0 * t.scale;
@@ -456,6 +474,9 @@ shapeButte(LandformTraits const& t, double wx, double wz, float presence, Landfo
             }
             float const R = 0.18f + 0.16f * unit(h, 2u);
             float const d = static_cast<float>(std::sqrt((px - gx) * (px - gx) + (pz - gz) * (pz - gz))) / R;
+            // 从崖壁外缘向平地堆积，圆顶孤丘的落石带较弱。
+            float const apron = noise::smoothstep(0.80f, 1.02f, d) * (1.0f - noise::smoothstep(1.02f, 1.55f, d));
+            shape.talus = std::max(shape.talus, apron * presence * (mesa ? 1.0f : 0.48f));
             if (d >= 1.0f) {
                 continue;
             }
@@ -582,16 +603,13 @@ LandformSample sampleLandforms(
 
     double const scale = std::max(0.25, static_cast<double>(horizontalScale));
     double const cell  = std::max(256.0, static_cast<double>(cfg.provinceSize)) * scale;
-    SoftVoronoi const sv =
-        cfg.enabled && total > 1e-4f
-            ? sampleSoftVoronoi(
-                  static_cast<double>(worldBlockX),
-                  static_cast<double>(worldBlockZ),
-                  worldSeed,
-                  cell,
-                  static_cast<double>(cfg.blendWidth) * scale
-              )
-            : SoftVoronoi{};
+    SoftVoronoi sv{};
+    if (cfg.enabled && total > 1e-4f) {
+        // 陆地大区额外的小尺度偏移，海岸与地貌子区仍使用各自的边界尺度。
+        auto const [x, z] = noise::domainWarp2D(worldBlockX, worldBlockZ, salt(worldSeed, 0xA40u),
+                                                1.0 / (cell * 0.15), cell * 0.03);
+        sv = sampleSoftVoronoi(x, z, worldSeed, cell, cfg.blendWidth * scale);
+    }
     if (sv.count == 0) {
         out.count                                     = 1;
         out.cells[0]                                  = {Landform::Vanilla, 1.0f, {}};
@@ -599,6 +617,11 @@ LandformSample sampleLandforms(
         return out;
     }
 
+    std::optional<ProvinceClimate> localClimate;
+    if (noises && sv.count > 1) {
+        localClimate = sampleProvinceClimate(*noises, worldSeed, worldBlockX, worldBlockZ);
+    }
+    float weightSum = 0.0f;
     for (size_t i = 0; i < sv.count; ++i) {
         SoftCell const& c = sv.cells[i];
         // 地质只取分区固定特征点的值，确保整个分区抽到同一地貌。
@@ -627,9 +650,15 @@ LandformSample sampleLandforms(
             biasedTotal += w;
         }
         Landform const kind = pickLandform(unit(c.hash, 0x7A11u), biased, biasedTotal);
-        out.cells[i] = {kind, c.weight, traits,
+        float const weight = c.weight * (localClimate ? climateBlendFactor(kind, *localClimate) : 1.0f);
+        out.cells[i] = {kind, weight, traits,
                         (sv.x - c.px) / scale, (sv.z - c.pz) / scale};
-        out.weights[static_cast<size_t>(kind)] += c.weight;
+        weightSum += weight;
+    }
+    for (size_t i = 0; i < sv.count; ++i) {
+        auto& contribution = out.cells[i];
+        contribution.weight /= weightSum;
+        out.weights[static_cast<size_t>(contribution.kind)] += contribution.weight;
     }
     out.count = sv.count;
     return out;
@@ -758,18 +787,27 @@ enum class Subform { Ordinary, Sinkholes, GlacialValley, Tepui, Badlands, Morain
     return shape;
 }
 
-[[nodiscard]] LandformShape shapeBadlands(LandformTraits const& t, double x, double z, LandformConfig const& cfg) noexcept {
+[[nodiscard]] LandformShape shapeBadlands(
+    LandformTraits const& t, double x, double z, float horizontalScale, LandformConfig const& cfg
+) noexcept {
     LandformShape shape = shapePlateau(t, x, z, cfg);
     double const scale = 230.0 * t.scale;
     float const main = 1.0f - noise::ridged2D(x / scale, z / scale, salt(t.seed, 0xD105u), 2);
+    if (main >= 0.75f) return shape;
+
+    // 从侵蚀前的台地高度估计坡度，每个差分跨越约 8 个世界方块。
+    double const step = 8.0 / horizontalScale;
+    float const dx = shapePlateau(t, x + step, z, cfg).offsetDelta - shape.offsetDelta;
+    float const dz = shapePlateau(t, x, z + step, cfg).offsetDelta - shape.offsetDelta;
+    float const slope = noise::smoothstep(0.08f, 0.8f, std::hypot(dx, dz) * (128.0f / 8.0f));
     float const branch = 1.0f - noise::ridged2D(x / (scale * 0.38), z / (scale * 0.38), salt(t.seed, 0xD106u), 3);
     float const channel = 1.0f - noise::smootherstep(0.04f, 0.30f, main);
     float const tributary = (1.0f - noise::smootherstep(0.40f, 0.75f, main))
-                          * (1.0f - noise::smootherstep(0.06f, 0.28f, branch));
-    float const cut = std::max(channel, 0.65f * tributary);
+                          * (1.0f - noise::smootherstep(0.06f, noise::lerp(0.20f, 0.38f, slope), branch));
+    float const branchDepth = noise::lerp(0.35f, 0.90f, slope);
+    float const cut = std::max(channel, branchDepth * tributary);
     shape.offsetDelta -= cfg.plateauHeight * t.amplitude * cut;
-    shape.gullyWall = std::max(4.0f * channel * (1.0f - channel), 2.6f * tributary * (1.0f - tributary));
-    shape.badlands = 1.0f;
+    shape.gullyWall = 4.0f * std::max(channel * (1.0f - channel), branchDepth * tributary * (1.0f - tributary));
     return shape;
 }
 
@@ -842,10 +880,9 @@ enum class Subform { Ordinary, Sinkholes, GlacialValley, Tepui, Badlands, Morain
     return shape;
 }
 
-} // namespace
-
-LandformShape evaluateLandform(
+LandformShape evaluateBaseLandform(
     LandformCell const&   cell,
+    LandformTraits        traits,
     double                wx,
     double                wz,
     float                 presence,
@@ -854,9 +891,6 @@ LandformShape evaluateLandform(
     LandformConfig const& cfg
 ) noexcept {
     Landform const kind = cell.kind;
-    LandformTraits traits = cell.traits;
-    float const ampNoise = noise::fbm2D(wx / 700.0, wz / 700.0, salt(traits.seed, 0xA3), 2);
-    traits.amplitude *= noise::lerp(0.55f, 1.35f, 0.5f + 0.5f * ampNoise);
     if (kind == Landform::Rift) {
         return shapeRift(cell, traits, wx, wz, presence, cfg);
     }
@@ -870,6 +904,7 @@ LandformShape evaluateLandform(
     std::array<float, 3> variantWeights{};
     float companionWeight = 0.0f;
     float canyonWeight = 0.0f;
+    float badlandsWeight = 0.0f;
     LandformShape out{};
     for (size_t i = 0; i < subregions.count; ++i) {
         SoftCell const& sub = subregions.cells[i];
@@ -890,8 +925,8 @@ LandformShape evaluateLandform(
                 break;
             }
             case Subform::Badlands:
-                shape = shapeBadlands(traits, wx, wz, cfg);
-                break;
+                badlandsWeight += weight;
+                continue;
             case Subform::Ordinary:
                 break;
             }
@@ -899,8 +934,6 @@ LandformShape evaluateLandform(
             out.flatten += weight * shape.flatten;
             out.rugged += weight * shape.rugged;
             out.glacier += weight * shape.glacier;
-            out.badlands += weight * shape.badlands;
-            out.gullyWall += weight * shape.gullyWall;
             if (form == Subform::Moraine) out.moraine += weight;
             continue;
         }
@@ -918,12 +951,21 @@ LandformShape evaluateLandform(
         variantWeights[variant] += weight;
     }
 
+    if (badlandsWeight > 0.0f) {
+        auto const shape = shapeBadlands(traits, wx, wz, horizontalScale, cfg);
+        out.offsetDelta += badlandsWeight * shape.offsetDelta;
+        out.flatten += badlandsWeight * shape.flatten;
+        out.rugged += badlandsWeight * shape.rugged;
+        out.badlands = badlandsWeight;
+        out.gullyWall = badlandsWeight * shape.gullyWall;
+    }
     auto const blend = [&out](LandformShape const& shape) {
         out.offsetDelta += shape.offsetDelta;
         out.featureDelta = std::max(out.featureDelta, shape.featureDelta);
         out.rugged      += shape.rugged;
         out.flatten     += shape.flatten;
         out.jagSignal   += shape.jagSignal;
+        out.talus       += shape.talus;
     };
     for (uint32_t variant = 0; variant < variantCount; ++variant) {
         if (variantWeights[variant] > 0.0f) {
@@ -945,6 +987,41 @@ LandformShape evaluateLandform(
         out.canyon = canyonWeight * (1.0f - noise::smootherstep(0.02f, 0.14f, field));
     }
     return out;
+}
+
+} // namespace
+
+LandformShape evaluateLandform(
+    LandformCell const& cell, double wx, double wz, float presence, uint64_t worldSeed,
+    float horizontalScale, LandformConfig const& cfg
+) noexcept {
+    if (cell.kind == Landform::Vanilla || presence <= 0.0f) return {};
+    auto traits = cell.traits;
+    float const ampNoise = noise::fbm2D(wx / 700.0, wz / 700.0, salt(traits.seed, 0xA3), 2);
+    traits.amplitude *= noise::lerp(0.55f, 1.35f, 0.5f + 0.5f * ampNoise);
+    auto shape = evaluateBaseLandform(cell, traits, wx, wz, presence, worldSeed, horizontalScale, cfg);
+
+    // 最短一档至少跨三个 4 格采样间隔，缩小大陆时仍能分辨山脊细节。
+    double const scale = std::max(256.0 * traits.scale, 192.0 / horizontalScale);
+    double const x = wx / scale, z = wz / scale;
+    float const rough = std::min(shape.rugged, presence);
+    float const relief = 1.0f - noise::clamp01(shape.flatten / presence);
+    float const broad = noise::perlin2D(x, z, salt(traits.seed, 0xA41u));
+    float const mid = noise::perlin2D(x * 4.0, z * 4.0, salt(traits.seed, 0xA42u));
+    float detail = presence * (2.5f * broad + 1.5f * mid);
+    if (rough > 0.0f) {
+        float const fine = noise::perlin2D(x * 8.0, z * 8.0, salt(traits.seed, 0xA43u));
+        float const grit = noise::perlin2D(x * 16.0, z * 16.0, salt(traits.seed, 0xA44u));
+        detail += rough * (6.0f * fine + 3.0f * grit);
+    }
+    shape.offsetDelta += detail * relief * traits.amplitude / 128.0f;
+
+    // 同一片中尺度噪声将坡脚打散为落石带，也让较平缓处的草丛聚成斑块。
+    float const patch = noise::smoothstep(-0.28f, 0.28f, mid);
+    shape.talus *= 0.3f + 0.7f * patch;
+    shape.bare = std::min(presence, std::max(shape.talus, patch * (0.80f * presence + 0.20f * rough)));
+    shape.scrub = (presence - shape.bare) * (1.0f - patch);
+    return shape;
 }
 
 Landform dominantLandform(LandformWeights const& weights) noexcept {

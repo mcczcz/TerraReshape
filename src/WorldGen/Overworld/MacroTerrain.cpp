@@ -419,8 +419,9 @@ LandformSurfaceProbe probeLandformSurface(
     Config const& config, int worldBlockX, int worldBlockZ, uint64_t worldSeed, float vanillaOffset, OverworldNoises3d const* noises
 ) noexcept {
     LandformSurfaceProbe probe{};
+    auto const masks = inlandMasks(vanillaOffset, config.overworld);
     if (!config.enabled || !config.overworld.enabled || !config.landforms.enabled
-        || inlandMasks(vanillaOffset, config.overworld).inland <= 1e-4f) {
+        || masks.inland <= 1e-4f) {
         probe.weights[static_cast<size_t>(Landform::Vanilla)] = 1.0f;
         return probe;
     }
@@ -442,6 +443,10 @@ LandformSurfaceProbe probeLandformSurface(
         probe.glacier += shape.glacier;
         probe.badlands += shape.badlands;
         probe.moraine += shape.moraine;
+        float const gate = masks.inland * (cell.kind == Landform::Hills ? 1.0f : masks.relief);
+        probe.bare += gate * shape.bare;
+        probe.scrub += gate * shape.scrub;
+        probe.talus += gate * shape.talus;
         if (cell.kind == Landform::Folded) {
             probe.foldRidge += 2.0f * shape.rugged;
             probe.foldDip += cell.weight * static_cast<float>(0.24 * (cell.localX * std::cos(cell.traits.angle)
