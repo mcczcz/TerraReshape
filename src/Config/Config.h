@@ -106,6 +106,7 @@ struct SurfaceDecorationConfig {
     bool enabled              = true;
     int  hillsideRockChance   = 14;
     int  lowlandGrassChance   = 12;
+    int  groveTreeChance      = 36;
     // 地表材质表：按高度、坡度与地貌重写地表，不依赖群系是否为山地类。
     int  snowLineY            = 190;
     int  rockLineY            = 165;

@@ -69,7 +69,7 @@ bool isDryBiome(std::string_view biomeName) {
 bool allowsGrass(std::string_view biomeName) {
     return !containsAny(
         biomeName,
-        {"desert", "badlands", "ocean", "river", "beach", "frozen", "snow", "ice", "nether", "the_end", "mushroom"}
+        {"desert", "badlands", "mesa", "ocean", "beach", "frozen", "snow", "ice", "nether", "the_end", "mushroom"}
     );
 }
 
@@ -124,6 +124,13 @@ private:
     return out;
 }
 
+enum class TreeKind { Oak, Birch, Spruce };
+
+struct TreeBlocks {
+    ::Block const* log;
+    ::Block const* leaves;
+};
+
 // 地表材质表用到的方块；查不到的方块（版本差异）自动跳过，对应规则退化或停用。
 struct Palette {
     ::Block const* stone      = nullptr;
@@ -140,6 +147,12 @@ struct Palette {
     ::Block const* lava       = nullptr;
     ::Block const* magma      = nullptr;
     ::Block const* shortGrass = nullptr;
+    ::Block const* fern = nullptr;
+    ::Block const* reeds = nullptr;
+    ::Block const* orchid = nullptr;
+    std::vector<::Block const*> meadowFlowers;
+    BlockSet plantSoil;
+    TreeBlocks oak{}, birch{}, spruce{};
     ::Block const* moss = nullptr;
     ::Block const* mud = nullptr;
     ::Block const* podzol = nullptr;
@@ -181,10 +194,18 @@ struct Palette {
     p.lava       = findBlock("minecraft:lava");
     p.magma      = findBlock("minecraft:magma");
     p.shortGrass = findBlock("minecraft:short_grass");
+    p.fern = findBlock("minecraft:fern");
+    p.reeds = findBlock("minecraft:reeds");
+    p.orchid = findBlock("minecraft:blue_orchid");
+    p.oak = {findBlock("minecraft:oak_log"), findBlock("minecraft:oak_leaves")};
+    p.birch = {findBlock("minecraft:birch_log"), findBlock("minecraft:birch_leaves")};
+    p.spruce = {findBlock("minecraft:spruce_log"), findBlock("minecraft:spruce_leaves")};
+    p.meadowFlowers = findBlocks({"minecraft:dandelion", "minecraft:oxeye_daisy", "minecraft:cornflower", "minecraft:poppy"});
     p.moss = findBlock("minecraft:moss_block");
     p.mud = findBlock("minecraft:mud");
     p.podzol = findBlock("minecraft:podzol");
     p.coarseDirt = findBlock("minecraft:coarse_dirt");
+    for (auto* soil : {p.grassBlock, p.dirt, p.moss, p.podzol, p.coarseDirt, p.mud}) p.plantSoil.add(soil);
     p.calcite = findBlock("minecraft:calcite");
     p.diorite = findBlock("minecraft:diorite");
     p.mossyCobble = findBlock("minecraft:mossy_cobblestone");
@@ -302,6 +323,7 @@ struct ColumnInfo {
     bool             valid  = false; // 顶部为自然地面
     bool             liquid = false;
     bool             blocked = false;
+    bool             shaded = false;
     std::string_view biome;
     uint64_t         biomeHash = 0;
     LandformSurfaceProbe probe{};
@@ -337,6 +359,12 @@ public:
         }
         placeWaterfall();
         placeDunes();
+        placeGroveTree();
+        if (mConfig.decoration.lowlandGrassChance > 0) {
+            for (int x = 0; x < 16; ++x) {
+                for (int z = 0; z < 16; ++z) placeVegetation(x, z);
+            }
+        }
     }
 
 private:
@@ -386,6 +414,7 @@ private:
         for (; c.y >= std::max(mMinY, top - 40); --c.y) {
             auto const& block = blockAt(x, c.y, z);
             auto const& name = block.getTypeName();
+            if (name.find("leaves") != std::string_view::npos) c.shaded = true;
             if (isLiquid(name)) {
                 c.liquid = true;
                 break;
@@ -614,7 +643,6 @@ private:
         bool const reshaped = probe.nonVanilla > 0.5f;
 
         float const patch = noiseAt(x, z, 22.0, 0xD304u);
-        float const grassDensity = (1.0f - probe.bare) * (1.0f + probe.scrub);
         if (probe.dominant == Landform::Karst && (slope >= 2 || patch > 0.12f)) {
             auto const* block = slope <= 1 ? mPal.moss : (patch > 0.0f ? mPal.calcite : mPal.diorite);
             paint(x, y, z, 2, block, {&mPal.soil, &mPal.rock});
@@ -623,12 +651,6 @@ private:
         if (probe.dominant == Landform::Basin && slope <= 1 && isSoil) {
             auto const* bed = patch > 0.18f ? mPal.clay : mPal.mud;
             paint(x, y, z, 2, bed, {&mPal.soil});
-            auto const above = pos(x, y + 1, z);
-            if (mPal.shortGrass && patch < -0.1f && mRegion.getBlock(above).isAir()
-                && noise::hashToUnit(hashAt(x, y, z, 0xD305u)) < 0.2f * grassDensity
-                && mPal.shortGrass->canSurvive(mRegion, above)) {
-                set(x, y + 1, z, *mPal.shortGrass);
-            }
             return;
         }
         if (probe.dominant == Landform::Plateau && isSoil && slope <= 2 && std::abs(patch) > 0.15f) {
@@ -666,18 +688,117 @@ private:
             }
         }
 
-        // 7. 平地补草。
-        if (mPal.shortGrass && slope <= 1 && allowsGrass(c.biome) && &ground.getBlockType() == &mPal.grassBlock->getBlockType()
-            && placementRoll(worldX, worldZ, mSeed, c.biomeHash, 0x72u) < dcfg.lowlandGrassChance * grassDensity) {
-            ::BlockPos const grassPos = pos(x, y + 1, z);
-            if (mRegion.getBlock(grassPos).isAir() && mPal.shortGrass->canSurvive(mRegion, grassPos)) {
-                set(x, y + 1, z, *mPal.shortGrass);
-            }
+    }
+
+    void placeVegetation(int x, int z) {
+        auto const& c = col(x, z);
+        if (!c.valid || c.liquid || !allowsGrass(c.biome) || nearBlockedColumn(x, z)
+            || c.y >= snowLineAt(x, z) || groundSlope(x, z) > 2) return;
+        auto const above = pos(x, c.y + 1, z);
+        if (!mRegion.getBlock(above).isAir() || !mPal.plantSoil.contains(blockAt(x, c.y, z))) return;
+
+        // 连续的疏密斑块跨过区块边界，裸地与灌丛权重再调节当地覆盖率。
+        float const patch = noise::smoothstep(-0.28f, 0.32f, noiseAt(x, z, 25.0, 0xD310u));
+        float const density = (1.0f - c.probe.bare) * (1.0f + c.probe.scrub) * noise::lerp(0.08f, 1.9f, patch);
+        if (placementRoll(mMinX + x, mMinZ + z, mSeed, c.biomeHash, 0x72u)
+            >= mConfig.decoration.lowlandGrassChance * density) return;
+
+        auto const roll = hashAt(x, c.y, z, 0xD311u) % 100;
+        constexpr int sides[][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+        bool const waterside = std::ranges::any_of(sides, [&](auto const& side) {
+            int const nx = x + side[0], nz = z + side[1];
+            if (!col(nx, nz).liquid) return false;
+            auto const& name = blockAt(nx, c.y, nz).getTypeName();
+            return name == "minecraft:water" || name == "minecraft:flowing_water";
+        });
+        auto const* plant = mPal.shortGrass;
+        bool const swamp = containsAny(c.biome, {"swamp", "mangrove"});
+        if (waterside && roll < 55) {
+            plant = mPal.reeds;
+        } else if (swamp && roll < 14) {
+            plant = mPal.orchid;
+        } else if (c.shaded || waterside || swamp || containsAny(c.biome, {"taiga", "jungle"})) {
+            if (roll < 70) plant = mPal.fern;
+        } else if (containsAny(c.biome, {"plains", "meadow", "forest", "cherry"}) && roll < 52 && patch > 0.62f
+                   && !mPal.meadowFlowers.empty()) {
+            float const band = noise::smoothstep(-0.35f, 0.35f, noiseAt(x, z, 40.0, 0xD312u));
+            auto const count = mPal.meadowFlowers.size();
+            plant = mPal.meadowFlowers[std::min(static_cast<size_t>(band * count), count - 1)];
         }
+        if (plant && plant->canSurvive(mRegion, above)) set(x, c.y + 1, z, *plant);
     }
 
     [[nodiscard]] uint32_t chunkHash(uint32_t salt) const {
         return noise::cellHash2D(mChunkX, mChunkZ, noise::deriveSeed(mSeed, 0xDEC1000ull + salt));
+    }
+
+    // 从树梢向下计层。橡树在侧枝末端形成第二个叶团，云杉的宽窄层交替。
+    static ::Block const* treeBlock(TreeKind kind, TreeBlocks blocks, int dx, int dz, int belowTip,
+                                    int dirX, int dirZ) {
+        if (dx == 0 && dz == 0 && belowTip >= 1) return blocks.log;
+        int const radiusSq = dx * dx + dz * dz;
+        if (kind == TreeKind::Spruce) {
+            constexpr int rings[] = {0, 1, 2, 1, 5, 2, 8};
+            return belowTip < 7 && radiusSq <= rings[belowTip] ? blocks.leaves : nullptr;
+        }
+        if (kind == TreeKind::Birch) {
+            constexpr int rings[] = {1, 2, 5, 4, 2};
+            return belowTip < 5 && radiusSq <= rings[belowTip] ? blocks.leaves : nullptr;
+        }
+        if (belowTip == 3 && dx == dirX && dz == dirZ) return blocks.log;
+        int const branchX = dx - 2 * dirX, branchZ = dz - 2 * dirZ;
+        if (branchX * branchX + branchZ * branchZ + 2 * (belowTip - 3) * (belowTip - 3) <= 3)
+            return blocks.leaves;
+        constexpr int rings[] = {1, 5, 8, 4};
+        return belowTip < 4 && radiusSq <= rings[belowTip] ? blocks.leaves : nullptr;
+    }
+
+    void placeGroveTree() {
+        if (mConfig.decoration.groveTreeChance <= 0) return;
+        uint32_t const h = chunkHash(0x310);
+        // 树冠最远伸出三格；让整棵树在一次区块装饰内完成。
+        int const x = 3 + h % 10, z = 3 + noise::rehash(h, 1) % 10;
+        auto const& c = col(x, z);
+        if (!c.valid || c.liquid || c.shaded || c.y >= mConfig.decoration.rockLineY
+            || groundSlope(x, z) > 2 || nearBlockedColumn(x, z)
+            || !mPal.plantSoil.contains(blockAt(x, c.y, z))) return;
+        bool const conifer = containsAny(c.biome, {"taiga", "grove"}) && !containsAny(c.biome, {"cherry", "mangrove"});
+        bool const woods = conifer || containsAny(c.biome, {"forest", "birch"});
+        if (!woods && !containsAny(c.biome, {"plains", "meadow"})) return;
+        if (!conifer && !allowsGrass(c.biome)) return;
+        float const grove = noise::smoothstep(-0.20f, 0.32f, noiseAt(x, z, 84.0, 0xD313u));
+        float const chance = mConfig.decoration.groveTreeChance * grove * (woods ? 1.0f : 0.35f) * (1.0f - c.probe.bare);
+        if (noise::rehash(h, 2) % 100 >= chance) return;
+
+        TreeKind kind = TreeKind::Oak;
+        if (conifer) kind = TreeKind::Spruce;
+        else if (containsAny(c.biome, {"birch"}) || noise::rehash(h, 3) % 100 < 25) kind = TreeKind::Birch;
+        auto const blocks = kind == TreeKind::Spruce ? mPal.spruce : (kind == TreeKind::Birch ? mPal.birch : mPal.oak);
+        if (!blocks.log || !blocks.leaves) return;
+        int const baseHeight = kind == TreeKind::Spruce ? 9 : (kind == TreeKind::Birch ? 7 : 6);
+        int const height = baseHeight + noise::rehash(h, 4) % 4;
+        if (c.y + height >= mRegion.getMaxHeight()) return;
+        constexpr int directions[][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+        auto const& dir = directions[noise::rehash(h, 5) % 4];
+
+        struct TreeVoxel { int x, y, z; ::Block const* block; };
+        std::vector<TreeVoxel> tree;
+        for (int dy = 1; dy <= height; ++dy) {
+            int const radius = height - dy > 6 ? 0 : 3;
+            for (int dx = -radius; dx <= radius; ++dx) {
+                for (int dz = -radius; dz <= radius; ++dz) {
+                    auto const* material = treeBlock(kind, blocks, dx, dz, height - dy, dir[0], dir[1]);
+                    if (!material) continue;
+                    auto const& current = blockAt(x + dx, c.y + dy, z + dz);
+                    if (!current.isAir() && !(dy == 1 && (&current == mPal.shortGrass || &current == mPal.fern))) return;
+                    tree.push_back({x + dx, c.y + dy, z + dz, material});
+                }
+            }
+        }
+        for (auto const& v : tree) {
+            set(v.x, v.y, v.z, *v.block);
+            if (v.block == blocks.leaves) mCols[idx(v.x, v.z)].shaded = true;
+        }
     }
 
     bool nearBlockedColumn(int x, int z) const {

@@ -13,6 +13,13 @@ struct LakeColumn {
     bool  interior = false;
 };
 
+struct RiverColumn {
+    float surfaceY;
+    float influence;
+};
+
+RiverColumn carveRiverNetwork(OverworldNoises3d const& noises, int x, int z, uint64_t seed,
+                              float scale, float surfaceY, float coastGate) noexcept;
 float vanillaOffsetAt(OverworldNoises3d const& noises, int x, int z) noexcept;
 float riverValleyMask(OverworldNoises3d const& noises, int x, int z, float offset) noexcept;
 LakeColumn lakeAt(int x, int z, uint64_t seed, int chance, OverworldNoises3d const* noises) noexcept;

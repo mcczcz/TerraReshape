@@ -90,4 +90,5 @@ target("terrain-preview")
     add_includedirs("src")
     add_files("tools/preview/*.cpp", "src/Core/Noise/Noise.cpp")
     add_files("src/WorldGen/Overworld/Landforms.cpp", "src/WorldGen/Overworld/MacroTerrain.cpp",
-              "src/WorldGen/Overworld/Coastline.cpp", "src/WorldGen/Overworld/Hydrology.cpp")
+              "src/WorldGen/Overworld/Coastline.cpp", "src/WorldGen/Overworld/Hydrology.cpp",
+              "src/WorldGen/Overworld/RiverNetwork.cpp")

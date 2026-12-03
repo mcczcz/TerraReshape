@@ -97,35 +97,16 @@ MacroTerrainEval evaluateOverworldMacro(
     float       newOffset      = vanillaOffset;
     float       newFactor      = vanillaFactor;
     float       newJag         = vanillaJag;
-    float riverMix = 0.0f;
     float const riverKeep = noises && (inlandMask > 1e-4f || config.coast.enabled)
         ? riverValleyMask(*noises, worldBlockX, worldBlockZ, vanillaOffset) : 0.0f;
 
-    // 河口延伸到浅海，海岸塑形完成后再下切，避免海崖挡住水路。
-    double wx = 0.0, wz = 0.0;
-    float canyonZone = 0.0f, canyonField = 0.0f;
-    auto const channelField = [&](double x, double z) {
-        return noise::fbm2D(x / 1100.0, z / 1100.0, noise::deriveSeed(worldSeed, 0xA11CE05ull), 2, 2.0f, 0.35f);
-    };
-    if (inlandMask > 1e-4f || (cfg.canyonDepth > 0.0f && vanillaOffset > -0.62f)) {
-        auto const coords = warpLandformCoords(worldBlockX, worldBlockZ, worldSeed, hScale);
-        wx = coords.first;
-        wz = coords.second;
-        canyonZone = noise::smootherstep(0.0f, 0.25f, noise::fbm2D(wx / 2600.0, wz / 2600.0,
-                                                                  noise::deriveSeed(worldSeed, 0xA11CE04ull), 2));
-        canyonField = std::abs(channelField(wx, wz));
-        if (cfg.canyonDepth > 0.0f && canyonField < 0.25f) {
-            double const step = 4.0 / hScale;
-            float const gradient = std::hypot(channelField(wx + step, wz) - channelField(wx - step, wz),
-                                              channelField(wx, wz + step) - channelField(wx, wz - step)) / 8.0f;
-            float const distance = canyonField / std::max(gradient, 0.00005f) * hScale;
-            float const halfWidth = noise::lerp(4.0f, 10.0f, canyonZone);
-            riverMix = (1.0f - noise::smootherstep(halfWidth, halfWidth + 6.0f, distance))
-                     * noise::smootherstep(-0.62f, -0.55f, vanillaOffset);
-        }
-    }
-
     if (inlandMask > 1e-4f) {
+        auto const [wx, wz] = warpLandformCoords(worldBlockX, worldBlockZ, worldSeed, hScale);
+        float const canyonZone = noise::smootherstep(0.0f, 0.25f, noise::fbm2D(wx / 2600.0, wz / 2600.0,
+                                                                  noise::deriveSeed(worldSeed, 0xA11CE04ull), 2));
+        float const canyonField = std::abs(noise::fbm2D(wx / 1100.0, wz / 1100.0,
+                                                         noise::deriveSeed(worldSeed, 0xA11CE05ull), 2, 2.0f, 0.35f));
+
         // 所有地貌都以原版 offset 为基准叠加增量：原版的平原、河谷、沼泽、山峰都保留，
         // 只在其上按地貌分区改变起伏，不再把内陆压成同一基面。
         auto const sample = sampleInlandLandforms(worldBlockX, worldBlockZ, worldSeed, vanillaOffset, config.landforms, hScale, noises);
@@ -248,15 +229,7 @@ MacroTerrainEval evaluateOverworldMacro(
         newFactor     *= noise::lerp(1.0f, mountainFactor, coast.rugged);
     }
 
-    // 在海岸和陆地汇总后保护河谷，海崖和台地阶梯也不会重新堵住河口。
-    if (riverMix > 0.0f) {
-        // 低地河床通到海平面，高地河床最多再切入已塑形地表 32 格。
-        float const riverBed = std::max(yToOffset(61.0f), newOffset - 32.0f / kBlocksPerOffset);
-        newOffset = noise::lerp(newOffset, riverBed, riverMix);
-        newJag *= 1.0f - riverMix;
-        newFactor = noise::lerp(newFactor, std::max(newFactor, 640.0f), riverMix);
-    }
-    float sculptKeep = 1.0f - riverMix;
+    float sculptKeep = 1.0f;
     if (config.decoration.enabled) {
         LakeColumn const lake = lakeAt(worldBlockX, worldBlockZ, worldSeed, config.decoration.tarnChance, noises);
         if (lake.level) {
@@ -265,6 +238,17 @@ MacroTerrainEval evaluateOverworldMacro(
             newOffset = noise::lerp(newOffset, target, lake.bank);
             newFactor = noise::lerp(newFactor, std::max(newFactor, 640.0f), lake.bank);
             newJag *= 1.0f - lake.bank;
+        }
+    }
+    if (noises && cfg.canyonDepth > 0.0f && vanillaOffset > -0.62f) {
+        float const coastGate = noise::smootherstep(-0.62f, -0.55f, vanillaOffset);
+        auto const river = carveRiverNetwork(*noises, worldBlockX, worldBlockZ, worldSeed, hScale,
+                                             offsetToY(newOffset), coastGate);
+        if (river.influence > 0.0f) {
+            newOffset = yToOffset(river.surfaceY);
+            newJag *= 1.0f - river.influence;
+            newFactor = noise::lerp(newFactor, std::max(newFactor, 640.0f), river.influence);
+            sculptKeep *= 1.0f - river.influence;
         }
     }
     out.reshapedOffset = newOffset;
@@ -295,8 +279,7 @@ LandformSurfaceProbe probeLandformSurface(
     auto const [wx, wz] = warpLandformCoords(worldBlockX, worldBlockZ, worldSeed, hScale);
     for (size_t i = 0; i < sample.count; ++i) {
         LandformCell const& cell = sample.cells[i];
-        if (cell.kind != Landform::Volcano && cell.kind != Landform::Alpine && cell.kind != Landform::Plateau
-            && cell.kind != Landform::Basin && cell.kind != Landform::Folded) {
+        if (cell.kind == Landform::Vanilla || cell.weight <= 0.0f) {
             continue;
         }
         LandformShape const shape = evaluateLandform(cell, wx, wz, cell.weight, worldSeed, hScale, config.landforms);
