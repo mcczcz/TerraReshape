@@ -103,13 +103,7 @@ void DynamicHook::uninstall(bool suspendThreads) {
 }
 
 void logSignatureDiagnostics() {
-    constexpr std::array<signatures::TargetSpec const*, 8> kSpecs{
-        &signatures::kOverworldAttenuateOffsetAndFactor,
-        &signatures::kOverworldCreateNoiseCacheStatic,
-        &signatures::kOverworldGenerateDensityCellsInternal,
-        &signatures::kOverworldGetPreliminarySurfaceLevel,
-        &signatures::kOverworldGenerateDensityCellsVirtual,
-        &signatures::kOverworldPrepareHeights,
+    constexpr std::array<signatures::TargetSpec const*, 2> kSpecs{
         &signatures::kNetherPrepareHeights,
         &signatures::kEndPrepareHeights,
     };

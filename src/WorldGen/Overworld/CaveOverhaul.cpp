@@ -1,13 +1,13 @@
 #include "WorldGen/Overworld/CaveOverhaul.h"
 
 #include "Config/Config.h"
-#include "Core/HookResolver.h"
+#include "ll/api/memory/Hook.h"
 #include "Core/Noise/Noise.h"
-#include "Core/Signatures.h"
 #include "Core/WorldContext.h"
 #include "WorldGen/Overworld/MacroTerrain.h"
 #include "mc/world/level/ChunkPos.h"
 #include "mc/world/level/levelgen/v1/ChunkLocalNoiseCache.h"
+#include "mc/world/level/levelgen/v1/OverworldGeneratorMultinoise.h"
 #include "mod/Global.h"
 #include <algorithm>
 #include <atomic>
@@ -18,26 +18,8 @@ namespace terra_reshape::worldgen {
 
 namespace {
 
-// Verified MSVC x64 ABI for OverworldGeneratorMultinoise::_generateDensityCellsForChunk (0x1485E4A30):
-//   rcx = OverworldGeneratorMultinoise const* self
-//   rdx = float* outCells (MultidimensionalArray<float, 5, 5, 41>, 1025 floats, also returned in rax)
-//   r8  = ChunkPos const* chunkPos
-//   r9  = ChunkLocalNoiseCache const* noiseCache
-//   arg4 ([rsp+28h]) = NoodleCavifier*
-//   arg5 ([rsp+30h]) = OreVeinifier*
-// Layout verified in IDA: index = (x * 5 + z) * 41 + yCell, x in [0..4], z in [0..4], yCell in [0..40].
-// Cell step: 4 blocks horizontal, 8 blocks vertical, starting at Y = -64 (cellY=0 -> -64, cellY=40 -> 256+).
-using GenDensityFn = float* (*)(
-    void const*                 self,
-    float*                      outCells,
-    ChunkPos const*             chunkPos,
-    ChunkLocalNoiseCache const* noiseCache,
-    void*                       noodleCavifier,
-    void*                       oreVeinifier
-);
-
-core::DynamicHook     gDensityHook;
-GenDensityFn          gOrigGenDensity = nullptr;
+using DensityGrid = Util::MultidimensionalArray<float, 5, 5, 41>;
+bool                  gDensityHookActive = false;
 std::atomic<uint64_t> gChunksProcessed{0};
 std::atomic<uint64_t> gCellsCarved{0};
 
@@ -48,33 +30,85 @@ constexpr int kMinY   = -64;
 constexpr int kStepXZ = 4;
 constexpr int kStepY  = 8;
 
-[[nodiscard]] inline uint64_t resolveSeed(void const* self) noexcept {
-    auto const& ctx = core::WorldContext::getInstance();
-    if (auto b = ctx.find(self)) {
-        return b->seed;
+void sculptSurfaceColumn(
+    float* column, int x, int z, int surfaceY, DensitySculptProbe const& probe, LandformConfig const& cfg, uint64_t seed
+) noexcept {
+    float const tower = noise::smoothstep(8.0f, 22.0f, probe.karstRise);
+    float const strata = noise::smoothstep(0.06f, 0.48f, probe.strataWall);
+    float const gorge = noise::smoothstep(0.06f, 0.58f, probe.gorgeWall);
+    float const surf = probe.surfErosion;
+    if (tower + strata + gorge + surf <= 0.001f) return;
+
+    // 8 格一个采样点，软硬岩层周期至少覆盖三个点，避免插值抹平凹槽。
+    float const period = std::clamp(cfg.plateauStep * 1.5f, 24.0f, 56.0f);
+    float const phase = strata > 0.0f ? 5.0f * noise::perlin2D(x / 130.0, z / 130.0, seed ^ 0xD301u) : 0.0f;
+    float const neckEdge = 1.0f - noise::smoothstep(0.52f, 0.92f, probe.karstRise / std::max(1.0f, cfg.karstHeight * 128.0f));
+    // 最高实心点和上方空气共同决定本列的地表零交叉，均不写入。
+    int const reach = std::max(48, static_cast<int>(std::ceil(probe.karstRise)));
+    int const firstY = std::max(64, surfaceY - (reach / kStepY) * kStepY);
+    bool const inland = tower + strata + gorge > 0.0f;
+    int const startY = surf > 0.0f ? 64 : firstY;
+    int const lastY = inland ? surfaceY - kStepY : std::min(72, surfaceY - kStepY);
+    for (int y = startY; y <= lastY; y += kStepY) {
+        float& density = column[(y - kMinY) / kStepY];
+        if (density <= 0.0f) continue;
+
+        float const depth = static_cast<float>(surfaceY - y);
+        float erosion = 0.0f;
+        if (tower > 0.0f && depth < probe.karstRise) {
+            float const height = 1.0f - depth / probe.karstRise;
+            // 横向拉长的噪声零面穿过峰腰，两侧留作桥墩；峰肩只侵蚀外缘。
+            float const vein = noise::perlin3D(x / 74.0, y / 30.0, z / 20.0, seed ^ 0xD302u);
+            float const arch = 1.0f - noise::smoothstep(0.45f, 1.0f, std::hypot((height - 0.49f) / 0.36f, vein / 0.40f));
+            float const neck = neckEdge * (1.0f - noise::smoothstep(0.06f, 0.23f, std::abs(height - 0.73f)));
+            erosion = tower * std::max(arch, neck);
+        }
+        if (strata > 0.0f && depth <= 48.0f) {
+            float const layer = std::cos((static_cast<float>(y) + phase) * (6.2831853f / period));
+            erosion = std::max(erosion, strata * noise::smoothstep(-0.15f, 0.72f, layer));
+        }
+        if (surf > 0.0f && y >= 60 && y <= 74) {
+            float const pocket = noise::perlin3D(x / 34.0, y / 24.0, z / 34.0, seed ^ 0xD303u);
+            float const roof = y == 64 ? 1.0f : 0.65f;
+            erosion = std::max(erosion, surf * noise::smoothstep(-0.38f, 0.22f, pocket) * roof);
+        }
+        if (gorge > 0.0f && depth <= 48.0f) {
+            float const wobble = noise::perlin3D(x / 42.0, y / 24.0, z / 42.0, seed ^ 0xD304u);
+            float const recess = noise::smoothstep(-0.32f, 0.26f, wobble);
+            erosion = std::max(erosion, gorge * recess);
+        }
+        // 对正密度按比例削岩，同一条软岩带能切穿不同 factor 的岩壁。
+        density = noise::lerp(density, -std::max(8.0f, density), erosion);
     }
-    return ctx.latestSeed(core::DimensionKind::Overworld);
 }
 
-float* generateDensityDetour(
-    void const*                 self,
-    float*                      outCells,
-    ChunkPos const*             chunkPos,
-    ChunkLocalNoiseCache const* noiseCache,
-    void*                       noodleCavifier,
-    void*                       oreVeinifier
+LL_TYPE_INSTANCE_HOOK(
+    DensityHook,
+    ll::memory::HookPriority::Normal,
+    OverworldGeneratorMultinoise,
+    &OverworldGeneratorMultinoise::_generateDensityCellsForChunk,
+    DensityGrid,
+    ChunkPos const&             chunkPos,
+    ChunkLocalNoiseCache const& noiseCache,
+    NoodleCavifier*             noodleCavifier,
+    OreVeinifier*               oreVeinifier
 ) {
-    float* result = gOrigGenDensity(self, outCells, chunkPos, noiseCache, noodleCavifier, oreVeinifier);
+    auto result = origin(chunkPos, noiseCache, noodleCavifier, oreVeinifier);
 
     auto const config = ConfigManager::getInstance().snapshot();
     auto const& cfg = config->caves;
-    if (!config->enabled || !cfg.enabled || !result || !chunkPos) {
+    bool const sculptEnabled = config->overworld.enabled && (config->landforms.enabled || config->coast.enabled)
+                            && isOverworldMacroHookActive();
+    if (!config->enabled || (!cfg.enabled && !sculptEnabled)) {
         return result;
     }
 
-    uint64_t const seed          = resolveSeed(self);
-    int const      baseBlockX    = chunkPos->x * 16;
-    int const      baseBlockZ    = chunkPos->z * 16;
+    auto const& ctx = core::WorldContext::getInstance();
+    auto const binding = ctx.find(this);
+    uint64_t const seed = binding ? binding->seed : ctx.latestSeed(core::DimensionKind::Overworld);
+    auto const* sculptNoises = sculptEnabled && binding ? binding->noises : nullptr;
+    int const      baseBlockX    = chunkPos.x * 16;
+    int const      baseBlockZ    = chunkPos.z * 16;
     int const      shellBlocks   = std::clamp(cfg.surfaceShellBlocks, 4, 64);
     int const      bedrockFloorY = std::clamp(cfg.bedrockFloorY, -60, 0);
 
@@ -90,7 +124,7 @@ float* generateDensityDetour(
         int const wx = baseBlockX + gx * kStepXZ;
         for (int gz = 0; gz < kGridZ; ++gz) {
             int const wz      = baseBlockZ + gz * kStepXZ;
-            float*    col     = result + (gx * kGridZ + gz) * kGridY;
+            float*    col     = result.data() + (gx * kGridZ + gz) * kGridY;
 
             // Find column's actual highest solid density cell (respects MacroTerrain & ocean bed).
             int surfaceY = kMinY;
@@ -101,9 +135,14 @@ float* generateDensityDetour(
                 }
             }
 
+            if (sculptNoises && surfaceY >= 72) {
+                auto const probe = probeDensitySculpt(config, wx / kStepXZ, wz / kStepXZ, seed, *sculptNoises);
+                sculptSurfaceColumn(col, wx, wz, surfaceY, probe, config->landforms, seed);
+            }
+
             // Skip oceans/low basins where there is no thick crust above bedrock floor.
             int const safeCeilingY = std::min(surfaceY - shellBlocks, 52);
-            if (safeCeilingY <= bedrockFloorY + 8) {
+            if (!cfg.enabled || safeCeilingY <= bedrockFloorY + 8) {
                 continue;
             }
 
@@ -176,7 +215,7 @@ float* generateDensityDetour(
         }
     }
 
-    gChunksProcessed.fetch_add(1, std::memory_order_relaxed);
+    if (cfg.enabled) gChunksProcessed.fetch_add(1, std::memory_order_relaxed);
     if (carvedInChunk > 0) {
         gCellsCarved.fetch_add(carvedInChunk, std::memory_order_relaxed);
     }
@@ -186,21 +225,14 @@ float* generateDensityDetour(
 } // namespace
 
 void registerOverworldCaveHooks() {
-    auto const target = core::resolveBySignature(core::signatures::kOverworldGenerateDensityCellsInternal);
-    gDensityHook.install(
-        target,
-        reinterpret_cast<ll::memory::FuncPtr>(&generateDensityDetour),
-        reinterpret_cast<ll::memory::FuncPtr*>(&gOrigGenDensity),
-        ll::memory::HookPriority::Normal
-    );
+    if (!gDensityHookActive) gDensityHookActive = DensityHook::hook() == 0;
 }
 
 void unregisterOverworldCaveHooks() {
-    gDensityHook.uninstall();
-    gOrigGenDensity = nullptr;
+    if (gDensityHookActive && DensityHook::unhook()) gDensityHookActive = false;
 }
 
-bool isOverworldCaveHookActive() noexcept { return gDensityHook.isInstalled(); }
+bool isOverworldCaveHookActive() noexcept { return gDensityHookActive; }
 
 CaveTelemetry getOverworldCaveTelemetry() noexcept {
     return CaveTelemetry{

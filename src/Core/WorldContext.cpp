@@ -19,7 +19,6 @@ namespace terra_reshape::core {
 
 namespace {
 
-std::atomic_bool gOverworldVtableLogged{false};
 std::atomic_bool gNetherVtableLogged{false};
 std::atomic_bool gEndVtableLogged{false};
 
@@ -57,11 +56,6 @@ LL_TYPE_INSTANCE_HOOK(
     uint64_t const s64 = seed.mValue;
     bindOverworld(*this, s64);
 
-    if (!gOverworldVtableLogged.exchange(true)) {
-        logVtableCheck("Overworld", this, signatures::kOverworldGenerateDensityCellsVirtual);
-        logVtableCheck("Overworld", this, signatures::kOverworldPrepareHeights);
-        logVtableCheck("Overworld", this, signatures::kOverworldGetPreliminarySurfaceLevel);
-    }
     logger.info("Bound OverworldGeneratorMultinoise ({:p}) with seed {}.", static_cast<void const*>(this), s64);
     return result;
 }
@@ -223,7 +217,6 @@ void unregisterWorldContextHooks() {
     NetherCtorHook::unhook();
     OverworldCtorHook::unhook();
     WorldContext::getInstance().clear();
-    gOverworldVtableLogged.store(false);
     gNetherVtableLogged.store(false);
     gEndVtableLogged.store(false);
 }

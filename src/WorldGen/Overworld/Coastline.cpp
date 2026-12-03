@@ -146,6 +146,8 @@ CoastShape evaluateShore(
                 0.7f + 0.3f * noise::perlin2D(sx / 160.0, sz / 160.0, noise::deriveSeed(seed, 0xC0A5720ull));
             delta  += w * cfg.cliffHeight * amp * landSide * inlandFade * wobble;
             rugged += w * 0.6f * landSide * inlandFade;
+            out.surfErosion += w * landSide * (1.0f - noise::smoothstep(-0.49f, -0.43f, c))
+                             * noise::smoothstep(0.0f, 0.08f, cfg.cliffHeight);
             break;
         }
         case CoastStyle::Stacks: {
@@ -154,6 +156,7 @@ CoastShape evaluateShore(
             if (seaBand > 1e-4f) {
                 float const lift   = stackLift(sx, sz, vanillaY, amp, w, seed, cfg);
                 float const island = w * islandLift(sx, sz, vanillaY, seed);
+                out.surfErosion += seaBand * noise::smoothstep(2.0f, 12.0f, lift);
                 delta             += seaBand * island / kBlocksPerOffset;
                 stackDelta         = std::max(stackDelta, seaBand * (lift - island) / kBlocksPerOffset);
                 rugged            += seaBand * 0.5f
@@ -273,6 +276,7 @@ CoastShape evaluateCoast(
     }
     shore.offsetDelta = noise::lerp(shore.offsetDelta, deep.offsetDelta, mix);
     shore.rugged *= 1.0f - mix;
+    shore.surfErosion *= 1.0f - mix;
     shore.carveMix *= 1.0f - mix;
     return shore;
 }

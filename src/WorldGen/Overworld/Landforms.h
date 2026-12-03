@@ -82,6 +82,7 @@ struct LandformShape {
     float canyon      = 0.0f; // [0, 1]，台地子区的峡谷强度
     float glacier     = 0.0f; // 冰舌覆盖度
     float badlands    = 0.0f; // 劣地冲沟子区权重
+    float gullyWall   = 0.0f; // 冲沟坡面，供地表密度侵蚀使用
     float moraine     = 0.0f;
 };
 

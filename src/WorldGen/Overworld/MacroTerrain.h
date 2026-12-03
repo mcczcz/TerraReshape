@@ -3,13 +3,26 @@
 #include "WorldGen/Overworld/Coastline.h"
 #include "WorldGen/Overworld/Landforms.h"
 #include <cstdint>
+#include <memory>
 #include <string_view>
 
 struct OverworldNoises3d;
 
 namespace terra_reshape::worldgen {
 
+struct DensitySculptProbe {
+    float karstRise = 0.0f; // 峰体相对基底的抬升量（方块）
+    float strataWall = 0.0f;
+    float surfErosion = 0.0f;
+    float gorgeWall = 0.0f;
+};
+
+[[nodiscard]] DensitySculptProbe probeDensitySculpt(
+    std::shared_ptr<Config const> const& config, int quartX, int quartZ, uint64_t seed, OverworldNoises3d const& noises
+) noexcept;
+
 struct MacroTerrainEval {
+    DensitySculptProbe sculpt{};
     float           vanillaOffset  = 0.0f;
     float           vanillaFactor  = 0.0f;
     float           vanillaJag     = 0.0f;

@@ -47,11 +47,6 @@
 
 地形改动只影响新生成的区块，已有山体不会自动改变。建议在新世界观察效果；在旧世界探索新区块时，新旧生成规则交界处可能出现高差。
 
-## 文档
-
-- [Hook 逆向分析与特征码清单](docs/hooks-and-signatures.md)
-- [原版地形调研记录](docs/terrain-generation-analysis.md)
-
 ## 构建
 
 ```bash

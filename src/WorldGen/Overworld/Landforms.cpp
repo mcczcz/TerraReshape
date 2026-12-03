@@ -766,7 +766,9 @@ enum class Subform { Ordinary, Sinkholes, GlacialValley, Tepui, Badlands, Morain
     float const channel = 1.0f - noise::smootherstep(0.04f, 0.30f, main);
     float const tributary = (1.0f - noise::smootherstep(0.40f, 0.75f, main))
                           * (1.0f - noise::smootherstep(0.06f, 0.28f, branch));
-    shape.offsetDelta -= cfg.plateauHeight * t.amplitude * std::max(channel, 0.65f * tributary);
+    float const cut = std::max(channel, 0.65f * tributary);
+    shape.offsetDelta -= cfg.plateauHeight * t.amplitude * cut;
+    shape.gullyWall = std::max(4.0f * channel * (1.0f - channel), 2.6f * tributary * (1.0f - tributary));
     shape.badlands = 1.0f;
     return shape;
 }
@@ -898,6 +900,7 @@ LandformShape evaluateLandform(
             out.rugged += weight * shape.rugged;
             out.glacier += weight * shape.glacier;
             out.badlands += weight * shape.badlands;
+            out.gullyWall += weight * shape.gullyWall;
             if (form == Subform::Moraine) out.moraine += weight;
             continue;
         }

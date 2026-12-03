@@ -17,6 +17,7 @@ inline constexpr size_t kCoastStyleCount = static_cast<size_t>(CoastStyle::Count
 using CoastWeights = std::array<float, kCoastStyleCount>;
 
 struct CoastShape {
+    float        surfErosion = 0.0f; // 迎浪崖面和实际海蚀柱的覆盖度
     float        offsetDelta = 0.0f; // 叠加到 offset 的增量：海崖抬升、海蚀柱与小岛、峡湾两岸抬升
     float        carveY      = 0.0f; // 峡湾谷底目标高度（方块）
     float        carveMix    = 0.0f; // [0, 1]，向 carveY 下切的程度
