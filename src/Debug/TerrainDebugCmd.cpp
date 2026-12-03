@@ -20,6 +20,7 @@
 #include "mc/server/commands/CommandPermissionLevel.h"
 #include "mc/world/level/BlockPos.h"
 #include "mc/world/level/dimension/Dimension.h"
+#include "mc/world/level/levelgen/synth/OverworldNoises3d.h"
 #include "mod/Entry.h"
 #include "mod/Global.h"
 #include <fmt/format.h>
@@ -105,6 +106,13 @@ void registerCommandsNow() {
             float vOffset = -0.35f;
             // 原版缓存使用已乘 128 的 factor，而非样条的原始值。
             float vFactor = 3.5f * 128.0f;
+            float vJag = 0.0f;
+            if (noises) {
+                auto const raw = noises->computeNoiseValues({pos.x >> 2, pos.z >> 2});
+                vOffset = raw.offset;
+                vFactor = raw.factor;
+                vJag = raw.jag;
+            }
             if (runtime["vanillaOffset"].hold(ll::command::ParamKind::Float)) {
                 vOffset = runtime["vanillaOffset"].get<ll::command::ParamKind::Float>();
             }
@@ -113,7 +121,7 @@ void registerCommandsNow() {
             }
 
             auto const config = ConfigManager::getInstance().snapshot();
-            auto const eval = worldgen::evaluateOverworldMacro(*config, pos.x, pos.z, seed, vOffset, vFactor, 0.0f, noises);
+            auto const eval = worldgen::evaluateOverworldMacro(*config, pos.x, pos.z, seed, vOffset, vFactor, vJag, noises);
             int const  baseY = worldgen::estimatePreliminarySurfaceY(eval.vanillaOffset, eval.vanillaFactor);
             int const  newY  = worldgen::estimatePreliminarySurfaceY(eval.reshapedOffset, eval.reshapedFactor);
 
@@ -214,8 +222,10 @@ void registerCommandsNow() {
                 output.error("Unknown preset '{}'. Available: vanilla_plus, grand, extreme", name);
                 return;
             }
-            manager.publish(std::move(next));
-            manager.save();
+            if (!manager.saveAndPublish(std::move(next))) {
+                output.error("{}", tr("config.preset_save_failed"));
+                return;
+            }
             output.success("Applied preset '{}' and saved config (applies to newly generated chunks).", name);
         });
 
@@ -229,6 +239,7 @@ void registerCommandsNow() {
                 return;
             }
             auto const config = ConfigManager::getInstance().snapshot();
+            I18n::getInstance().setLanguage(config->language);
             output.success(
                 "Reloaded config.jsonc (enabled={}, preset={}; applies to newly generated chunks).",
                 config->enabled,

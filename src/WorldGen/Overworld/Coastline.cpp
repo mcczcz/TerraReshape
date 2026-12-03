@@ -79,7 +79,7 @@ CoastShape evaluateShore(
     float              vanillaOffset,
     CoastConfig const& cfg,
     float              horizontalScale,
-    OverworldNoises3d const* noises
+    OverworldNoises3d const* noises, float riverKeep
 ) noexcept {
     CoastShape out{};
     out.weights[static_cast<size_t>(CoastStyle::Vanilla)] = 1.0f;
@@ -141,18 +141,19 @@ CoastShape evaluateShore(
         case CoastStyle::Cliffs: {
             // 海崖：海平面一线陆侧陡然抬起，向内陆逐渐收回，岸线成为一道连续陡壁。
             float const landSide   = noise::smoothstep(-0.52f, -0.495f, c);
-            float const inlandFade = 1.0f - noise::smoothstep(-0.38f, -0.22f, c);
+            float const inlandFade = (1.0f - noise::smoothstep(-0.38f, -0.22f, c)) * (1.0f - riverKeep);
             float const wobble =
                 0.7f + 0.3f * noise::perlin2D(sx / 160.0, sz / 160.0, noise::deriveSeed(seed, 0xC0A5720ull));
             delta  += w * cfg.cliffHeight * amp * landSide * inlandFade * wobble;
             rugged += w * 0.6f * landSide * inlandFade;
-            out.surfErosion += w * landSide * (1.0f - noise::smoothstep(-0.49f, -0.43f, c))
+            out.surfErosion += w * landSide * (1.0f - riverKeep) * (1.0f - noise::smoothstep(-0.49f, -0.43f, c))
                              * noise::smoothstep(0.0f, 0.08f, cfg.cliffHeight);
             break;
         }
         case CoastStyle::Stacks: {
             // 海蚀柱与离岸小岛：只在海平面以下的浅海带抬升，深海保持原状。
-            float const seaBand = noise::smoothstep(-0.80f, -0.70f, c) * (1.0f - noise::smoothstep(-0.515f, -0.505f, c));
+            float const seaBand = noise::smoothstep(-0.80f, -0.70f, c) * (1.0f - noise::smoothstep(-0.515f, -0.505f, c))
+                                * (1.0f - riverKeep);
             if (seaBand > 1e-4f) {
                 float const lift   = stackLift(sx, sz, vanillaY, amp, w, seed, cfg);
                 float const island = w * islandLift(sx, sz, vanillaY, seed);
@@ -263,14 +264,14 @@ CoastShape evaluateOcean(double x, double z, uint64_t worldSeed, float vanillaY,
 
 CoastShape evaluateCoast(
     int x, int z, uint64_t seed, float vanillaOffset, CoastConfig const& cfg, OceanConfig const& ocean, float scale,
-    OverworldNoises3d const* noises
+    OverworldNoises3d const* noises, float riverKeep
 ) noexcept {
     float const mix = ocean.enabled ? 1.0f - noise::smootherstep(-0.82f, -0.68f, vanillaOffset) : 0.0f;
-    if (mix <= 0.0f) return evaluateShore(x, z, seed, vanillaOffset, cfg, scale, noises);
+    if (mix <= 0.0f) return evaluateShore(x, z, seed, vanillaOffset, cfg, scale, noises, riverKeep);
     CoastShape const deep = evaluateOcean(x / static_cast<double>(scale), z / static_cast<double>(scale), seed,
                                           (1.0f + vanillaOffset) * kBlocksPerOffset, ocean);
     if (mix >= 1.0f) return deep;
-    CoastShape shore = evaluateShore(x, z, seed, vanillaOffset, cfg, scale, noises);
+    CoastShape shore = evaluateShore(x, z, seed, vanillaOffset, cfg, scale, noises, riverKeep);
     for (size_t i = 0; i < shore.weights.size(); ++i) {
         shore.weights[i] = noise::lerp(shore.weights[i], deep.weights[i], mix);
     }

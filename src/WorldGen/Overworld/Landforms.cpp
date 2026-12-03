@@ -657,7 +657,7 @@ void applyTerrainAffinity(LandformSample& sample, float vanillaOffset, LandformC
         cell.weight      -= moved;
         sample.weights[static_cast<size_t>(cell.kind)]         -= moved;
         sample.weights[static_cast<size_t>(partner)]           += moved;
-        sample.cells[sample.count++] = {partner, moved, cell.traits};
+        sample.cells[sample.count++] = {partner, moved, cell.traits, cell.localX, cell.localZ};
     }
 }
 

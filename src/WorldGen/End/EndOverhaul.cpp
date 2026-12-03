@@ -104,12 +104,7 @@ void endPrepareDetour(
 
     int const    baseX     = chunkPos->x * 16;
     int const    baseZ     = chunkPos->z * 16;
-    double const dist      = std::hypot(static_cast<double>(baseX + 8), static_cast<double>(baseZ + 8));
     double const safeR     = static_cast<double>(std::max(cfg.mainIslandSafeRadius, 900));
-    float const  outerMask = noise::smootherstep(static_cast<float>(safeR), static_cast<float>(safeR + 256.0), static_cast<float>(dist));
-    if (outerMask <= 1e-3f) {
-        return;
-    }
 
     auto&        span   = *box->mBlocks;
     uint const   width  = box->mWidth;
@@ -120,8 +115,8 @@ void endPrepareDetour(
         return;
     }
 
-    Block const* airBlock      = Block::tryGetFromRegistry("minecraft:air").as_ptr();
-    Block const* endStoneBlock = Block::tryGetFromRegistry("minecraft:end_stone").as_ptr();
+    static Block const* const airBlock      = Block::tryGetFromRegistry("minecraft:air").as_ptr();
+    static Block const* const endStoneBlock = Block::tryGetFromRegistry("minecraft:end_stone").as_ptr();
     if (!airBlock || !endStoneBlock) {
         return;
     }
@@ -138,6 +133,9 @@ void endPrepareDetour(
         int const wx = baseX + static_cast<int>(lx);
         for (uint lz = 0; lz < depth; ++lz) {
             int const wz = baseZ + static_cast<int>(lz);
+            float const outerMask = noise::smootherstep(static_cast<float>(safeR), static_cast<float>(safeR + 256.0),
+                                                       static_cast<float>(std::hypot(wx, wz)));
+            if (outerMask <= 1e-3f) continue;
 
             // Upper floating sky-isles at Y = 86..118 (above vanilla outer islands at Y ~ 56..68).
             float const isleField = noise::fbm2D(wx / 145.0, wz / 145.0, seedIsle, 3, 2.0f, 0.5f);

@@ -77,6 +77,18 @@ bool isTreePart(std::string_view blockName) { return containsAny(blockName, {"le
 
 bool isLiquid(std::string_view blockName) { return containsAny(blockName, {"water", "lava"}); }
 
+bool isLakeVegetation(std::string_view name) {
+    if (!name.starts_with("minecraft:")) return false;
+    name.remove_prefix(sizeof("minecraft:") - 1);
+    static constexpr std::string_view plants[] = {
+        "short_grass", "tallgrass", "tall_grass", "fern", "large_fern", "double_plant", "deadbush",
+        "dandelion", "poppy", "blue_orchid", "allium", "azure_bluet", "oxeye_daisy", "cornflower",
+        "lily_of_the_valley", "sunflower", "lilac", "rose_bush", "peony", "red_flower", "yellow_flower"
+    };
+    return std::ranges::find(plants, name) != std::end(plants) || name.ends_with("_sapling") || name == "sapling"
+        || name.ends_with("_tulip");
+}
+
 class BlockSet {
 public:
     void add(::Block const* block) {
@@ -289,6 +301,7 @@ struct ColumnInfo {
     int              canopy = 0;
     bool             valid  = false; // 顶部为自然地面
     bool             liquid = false;
+    bool             blocked = false;
     std::string_view biome;
     uint64_t         biomeHash = 0;
     LandformSurfaceProbe probe{};
@@ -380,7 +393,10 @@ private:
                 c.valid = true;
                 break;
             }
-            if (!block.isAir() && !isTreePart(name) && mRegion.isSolidBlockingBlock(pos(x, c.y, z))) break;
+            if (!block.isAir() && !isTreePart(name) && mRegion.isSolidBlockingBlock(pos(x, c.y, z))) {
+                c.blocked = true;
+                break;
+            }
         }
     }
 
@@ -659,6 +675,16 @@ private:
         return noise::cellHash2D(mChunkX, mChunkZ, noise::deriveSeed(mSeed, 0xDEC1000ull + salt));
     }
 
+    bool nearBlockedColumn(int x, int z) const {
+        return col(x - 1, z).blocked || col(x + 1, z).blocked || col(x, z - 1).blocked || col(x, z + 1).blocked;
+    }
+
+    int groundSlope(int x, int z) const {
+        int const y = col(x, z).y;
+        return std::max({std::abs(y - col(x - 1, z).y), std::abs(y - col(x + 1, z).y),
+                         std::abs(y - col(x, z - 1).y), std::abs(y - col(x, z + 1).y)});
+    }
+
     void placeDunes() {
         if (!mPal.duneSand) return;
         double const angle = 6.283185307179586 * noise::hashToUnit(noise::cellHash2D(0, 0, noise::deriveSeed(mSeed, 0xD201u)));
@@ -668,13 +694,16 @@ private:
             for (int z = 0; z < 16; ++z) {
                 ColumnInfo const& c = col(x, z);
                 if (!c.valid || c.liquid || c.y < kSeaLevel || !containsAny(c.biome, {"desert", "beach"})
-                    || !mPal.sand.contains(blockAt(x, c.y, z))) continue;
+                    || !mPal.sand.contains(blockAt(x, c.y, z)) || nearBlockedColumn(x, z)) continue;
                 // 世界坐标使风向和沙脊跨区块连续，背风坡占一个周期的 22%。
                 double const u = (mMinX + x) * windX + (mMinZ + z) * windZ;
                 double const phase = u / 44.0 + 0.65 * noiseAt(x, z, 92.0, 0xD202u);
                 double const f = phase - std::floor(phase);
                 double const ridge = f < 0.78 ? f / 0.78 : (1.0 - f) / 0.22;
-                int const layers = 2 + static_cast<int>(std::round(6.0 * ridge));
+                int const slope = groundSlope(x, z);
+                int const maxLayers = c.biome.find("beach") != std::string_view::npos ? 4 : 8;
+                int const layers = std::min(maxLayers, 2 + static_cast<int>(std::round(6.0 * ridge))) - 2 * slope;
+                if (layers <= 0 || slope >= 3) continue;
                 if (c.y + layers >= ceiling) continue;
                 int level = 1;
                 while (level <= layers && blockAt(x, c.y + level, z).isAir()) ++level;
@@ -690,6 +719,12 @@ private:
         if (c.y < mConfig.decoration.rockLineY + 15.0f * noiseAt(x, z, 115.0, 0xD301u)) return;
         auto const* air = findAir();
         if (!air) return;
+        // 树冠可能落在邻列。自然土面上连续生长的树干也要清理。
+        if (mPal.soil.contains(blockAt(x, c.y, z)) && !nearBlockedColumn(x, z)) {
+            for (int y = c.y + 1; y <= c.canopy && blockAt(x, y, z).getTypeName().find("log") != std::string_view::npos; ++y) {
+                set(x, y, z, *air);
+            }
+        }
         bool canopy = false;
         for (int y = c.canopy; y > c.y; --y) {
             auto const& name = blockAt(x, y, z).getTypeName();
@@ -702,12 +737,19 @@ private:
         if (!mConfig.overworld.enabled || !mPal.water) return false;
         LakeColumn const lake = lakeAt(mMinX + x, mMinZ + z, mSeed, mConfig.decoration.tarnChance, mNoises);
         if (!lake.interior || lake.bedY >= lake.level) return false;
-        // 只填地表至水位之间的空气，避免给湖床下的洞穴灌水。
-        auto const& c = col(x, z);
-        if ((!c.valid && !c.liquid) || c.y >= lake.level) return false;
-        for (int y = lake.level; y > c.y; --y) {
-            if (blockAt(x, y, z).isAir()) set(x, y, z, *mPal.water);
+        auto& c = mCols[idx(x, z)];
+        if ((!c.valid && !c.liquid) || c.y >= lake.level || nearBlockedColumn(x, z)) return false;
+        if (c.valid && mPal.gravel && mPal.soil.contains(blockAt(x, c.y, z))) {
+            set(x, c.y, z, *mPal.gravel);
         }
+        for (int y = lake.level; y > c.y; --y) {
+            auto const& block = blockAt(x, y, z);
+            auto const& name = block.getTypeName();
+            if (block.isAir() || isTreePart(name) || isLakeVegetation(name)) {
+                set(x, y, z, *mPal.water);
+            }
+        }
+        c.liquid = true;
         return true;
     }
 
@@ -722,6 +764,7 @@ private:
         int const size = 2 + noise::rehash(h, 2) % 3;
         float const d = std::hypot(static_cast<float>(wx - cx), static_cast<float>(wz - cz)) / (0.5f * size);
         if (d >= 1.0f || noiseAt(cx - mMinX, cz - mMinZ, 76.0, 0xD303u) < 0.23f) return;
+        if (groundSlope(x, z) > 1 || nearBlockedColumn(x, z)) return;
         auto const* stone = (h & 1u) ? mPal.mossyCobble : mPal.cobble;
         int const height = static_cast<int>(std::ceil(size * (1.0f - d * d)));
         if (!stone || c.y + height >= mRegion.getMaxHeight()) return;
@@ -745,7 +788,7 @@ private:
                 continue;
             }
             ColumnInfo const& c = mCols[idx(x, z)];
-            if (!c.valid || (c.probe.nonVanilla < 0.5f && !isRockyBiome(c.biome))) {
+            if (!c.valid || c.liquid || nearBlockedColumn(x, z) || (c.probe.nonVanilla < 0.5f && !isRockyBiome(c.biome))) {
                 continue;
             }
             constexpr int dirs[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};

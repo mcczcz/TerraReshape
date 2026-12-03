@@ -11,11 +11,11 @@ class ConfigManager {
 public:
     static ConfigManager& getInstance();
     bool                  load(const std::filesystem::path& path);
-    bool                  save();
+    bool                  saveAndPublish(Config config);
     std::shared_ptr<Config const> snapshot() const;
-    void publish(Config config);
 
 private:
+    void publish(Config config);
     ConfigManager();
     ~ConfigManager();
 

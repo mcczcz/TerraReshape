@@ -34,7 +34,8 @@ struct CoastShape {
     CoastConfig const& cfg,
     OceanConfig const& ocean,
     float              horizontalScale,
-    OverworldNoises3d const* noises = nullptr
+    OverworldNoises3d const* noises = nullptr,
+    float riverKeep = 0.0f
 ) noexcept;
 
 [[nodiscard]] std::string_view coastStyleName(CoastStyle style) noexcept;

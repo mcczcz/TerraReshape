@@ -4,6 +4,7 @@
     "mod.unloaded": "Mod unloaded",
     "config.not_found": "Config file not found, creating a new one at: {}",
     "config.load_error": "Failed to load config file.",
+    "config.preset_save_failed": "Could not save the terrain preset. Check the server log for details.",
     "config.parse_error": "Failed to parse config file: {}. Please check for syntax errors.",
     "config.missing_keys": "Your config file is missing some keys. The mod will use default values for them.",
     "config.missing_keys_hint": "This won't affect functionality, but you may want to add them to your config.jsonc:",

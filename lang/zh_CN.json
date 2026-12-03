@@ -4,6 +4,7 @@
     "mod.unloaded": "模组已卸载",
     "config.not_found": "配置文件未找到，正在创建新文件: {}",
     "config.load_error": "加载配置文件失败。",
+    "config.preset_save_failed": "地形预设保存失败，请查看服务端日志。",
     "config.parse_error": "解析配置文件失败: {}。请检查语法错误。",
     "config.missing_keys": "您的配置文件缺少一些键。模组将使用默认值。",
     "config.missing_keys_hint": "这不会影响功能，但您可能需要将它们添加到 config.jsonc:",

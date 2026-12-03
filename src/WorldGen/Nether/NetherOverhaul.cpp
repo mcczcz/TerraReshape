@@ -46,6 +46,24 @@ std::atomic<uint64_t> gNetherBlocks{0};
     return ctx.latestSeed(core::DimensionKind::Nether);
 }
 
+// 同一列的连续采样区间共用端点，未参与塑形的高度段不求噪声。
+struct VerticalNoise {
+    double x, z, yScale;
+    uint64_t seed;
+    int start = -8;
+    float lower = 0.0f, upper = 0.0f;
+
+    float at(int y) {
+        int const base = y - y % 4;
+        if (base != start) {
+            lower = base == start + 4 ? upper : noise::perlin3D(x, base / yScale, z, seed);
+            upper = noise::perlin3D(x, (base + 4) / yScale, z, seed);
+            start = base;
+        }
+        return noise::lerp(lower, upper, (y - base) * 0.25f);
+    }
+};
+
 void netherPrepareDetour(
     void*               self,
     BlockVolume*        box,
@@ -70,9 +88,9 @@ void netherPrepareDetour(
         return;
     }
 
-    Block const* airBlock        = Block::tryGetFromRegistry("minecraft:air").as_ptr();
-    Block const* netherrackBlock = Block::tryGetFromRegistry("minecraft:netherrack").as_ptr();
-    Block const* lavaBlock       = Block::tryGetFromRegistry("minecraft:lava").as_ptr();
+    static Block const* const airBlock        = Block::tryGetFromRegistry("minecraft:air").as_ptr();
+    static Block const* const netherrackBlock = Block::tryGetFromRegistry("minecraft:netherrack").as_ptr();
+    static Block const* const lavaBlock       = Block::tryGetFromRegistry("minecraft:lava").as_ptr();
     if (!airBlock || !netherrackBlock) {
         return;
     }
@@ -110,7 +128,8 @@ void netherPrepareDetour(
                 continue;
             }
 
-            // Sample vertical 3D modulation every 4 blocks and linearly interpolate for speed.
+            VerticalNoise pillarNoise{wx / 22.0, wz / 22.0, 28.0, seedPillar ^ 0x1337u};
+            VerticalNoise hallNoise{wx / 52.0, wz / 52.0, 30.0, seedHall ^ 0x9999u};
             for (int y = floorY; y < ceilingY; ++y) {
                 Block const* cur = blocks[colBase + static_cast<size_t>(y)];
                 if (!cur) {
@@ -128,7 +147,7 @@ void netherPrepareDetour(
                 // 1. Towering volcanic pillars (solidify air into massive netherrack columns that taper smoothly).
                 if (pillarMask > 0.04f && cur == airBlock) {
                     float const taper = 1.0f - 0.35f * std::sin(static_cast<float>(y - floorY) / static_cast<float>(ceilingY - floorY) * 3.14159265f);
-                    float const warp3D = noise::perlin3D(wx / 22.0, y / 28.0, wz / 22.0, seedPillar ^ 0x1337u);
+                    float const warp3D = pillarNoise.at(y);
                     if (pillarMask * taper + warp3D * 0.14f > 0.22f) {
                         blocks[colBase + static_cast<size_t>(y)] = netherrackBlock;
                         ++modified;
@@ -137,14 +156,15 @@ void netherPrepareDetour(
                 }
 
                 // 2. Grand vaulted nether halls & deep lava canyons (carve solid netherrack in mid-band).
-                if (hallMask > 0.04f && cur != airBlock && cur != lavaBlock) {
+                if (hallMask > 0.04f && cur == netherrackBlock) {
                     // Focus hall opening between Y=24 and Y=108, keeping terraced ledges via shelf2D.
                     float const bandCenter = 66.0f + shelf2D * 18.0f;
                     float const bandDist   = std::abs(static_cast<float>(y) - bandCenter) / 42.0f;
                     float const bandMask   = 1.0f - noise::smoothstep(0.45f, 1.0f, bandDist);
                     if (bandMask > 0.05f) {
-                        float const carve3D = noise::perlin3D(wx / 52.0, y / 30.0, wz / 52.0, seedHall ^ 0x9999u);
-                        if (hallMask * bandMask * env + carve3D * 0.18f > 0.18f) {
+                        float const carve3D = hallNoise.at(y);
+                        float const shore = noise::smoothstep(kLavaY - 5.0f, kLavaY + 7.0f, static_cast<float>(y));
+                        if (hallMask * bandMask * env + carve3D * 0.18f > noise::lerp(0.34f, 0.18f, shore)) {
                             blocks[colBase + static_cast<size_t>(y)] = (y <= kLavaY && lavaBlock) ? lavaBlock : airBlock;
                             ++modified;
                         }
@@ -155,7 +175,7 @@ void netherPrepareDetour(
     }
 
     // Recompute ZXheights (matches vanilla Nether::$prepareHeights height-under-ceiling scan).
-    if (zxHeights && zxHeights->size() >= static_cast<size_t>(width) * depth) {
+    if (modified && zxHeights && zxHeights->size() >= static_cast<size_t>(width) * depth) {
         size_t idx = 0;
         for (uint lz = 0; lz < depth; ++lz) {
             for (uint lx = 0; lx < width; ++lx) {

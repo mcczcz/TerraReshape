@@ -224,7 +224,8 @@ MacroTerrainEval evaluateOverworldMacro(
     float       newFactor      = vanillaFactor;
     float       newJag         = vanillaJag;
     float riverMix = 0.0f;
-    float riverKeep = 0.0f;
+    float const riverKeep = noises && (inlandMask > 1e-4f || config.coast.enabled)
+        ? riverValleyMask(*noises, worldBlockX, worldBlockZ, vanillaOffset) : 0.0f;
 
     // 河口延伸到浅海，海岸塑形完成后再下切，避免海崖挡住水路。
     double wx = 0.0, wz = 0.0;
@@ -239,9 +240,6 @@ MacroTerrainEval evaluateOverworldMacro(
         canyonZone = noise::smootherstep(0.0f, 0.25f, noise::fbm2D(wx / 2600.0, wz / 2600.0,
                                                                   noise::deriveSeed(worldSeed, 0xA11CE04ull), 2));
         canyonField = std::abs(channelField(wx, wz));
-        if (noises) {
-            riverKeep = riverValleyMask(*noises, worldBlockX, worldBlockZ, vanillaOffset);
-        }
         if (cfg.canyonDepth > 0.0f && canyonField < 0.25f) {
             double const step = 4.0 / hScale;
             float const gradient = std::hypot(channelField(wx + step, wz) - channelField(wx - step, wz),
@@ -358,7 +356,8 @@ MacroTerrainEval evaluateOverworldMacro(
         out.canyonCut      = canyonCut;
     }
 
-    CoastShape const coast = evaluateCoast(worldBlockX, worldBlockZ, worldSeed, vanillaOffset, config.coast, config.ocean, hScale, noises);
+    CoastShape const coast = evaluateCoast(worldBlockX, worldBlockZ, worldSeed, vanillaOffset, config.coast, config.ocean,
+                                           hScale, noises, riverKeep);
     out.coast              = coast.weights;
     out.sculpt.surfErosion = noise::clamp01(coast.surfErosion);
     if (std::abs(coast.offsetDelta) > 1e-5f || coast.carveMix > 1e-4f) {
@@ -377,7 +376,9 @@ MacroTerrainEval evaluateOverworldMacro(
 
     // 在海岸和陆地汇总后保护河谷，海崖和台地阶梯也不会重新堵住河口。
     if (riverMix > 0.0f) {
-        newOffset = noise::lerp(newOffset, yToOffset(61.0f), riverMix);
+        // 低地河床通到海平面，高地河床最多再切入已塑形地表 32 格。
+        float const riverBed = std::max(yToOffset(61.0f), newOffset - 32.0f / kBlocksPerOffset);
+        newOffset = noise::lerp(newOffset, riverBed, riverMix);
         newJag *= 1.0f - riverMix;
         newFactor = noise::lerp(newFactor, std::max(newFactor, 640.0f), riverMix);
     }
