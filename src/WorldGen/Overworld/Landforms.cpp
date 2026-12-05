@@ -1,6 +1,7 @@
 #include "WorldGen/Overworld/Landforms.h"
 
 #include "Core/Noise/Noise.h"
+#include "WorldGen/Overworld/FeatureOutline.h"
 #include <algorithm>
 #include <cmath>
 
@@ -189,7 +190,7 @@ shapePlateau(LandformTraits const& t, double wx, double wz, LandformConfig const
 }
 
 [[nodiscard]] LandformShape shapeAlpine(LandformTraits const& t, double wx, double wz, LandformConfig const& cfg) noexcept {
-    // 两级域扭曲脊线：主脊 r1 决定走向，次脊 r2 产生分叉；山体包络 massif 让峰高沿脊变化。
+    // 次脊沿主脊侧翼分出，又在鞍部并回；山体包络决定各段峰高。
     LandformShape shape{};
     double const  s     = t.scale;
     float const   H     = cfg.alpineHeight * t.amplitude;
@@ -202,11 +203,12 @@ shapePlateau(LandformTraits const& t, double wx, double wz, LandformConfig const
     float const jagNoise = noise::perlin2D(wx / 240.0, wz / 240.0, salt(t.seed, 0x1A0D34ull));
 
     auto const sharpRidge = [&]() {
-        float const n1 = noise::perlin2D(ax / (900.0 * s), az / (900.0 * s), salt(t.seed, 0x1A0D31ull));
-        float const n2 = noise::perlin2D(ax / (360.0 * s), az / (360.0 * s), salt(t.seed, 0x1A0D32ull));
-        float const a1 = 1.0f - std::abs(n1);
-        float const a2 = 1.0f - std::abs(n2);
-        return a1 * a1 * a1 * (0.6f + 0.4f * a2 * a2);
+        auto const [u, v] = rotate(ax / s, az / s, t.angle);
+        float const axis = noise::fbm2D(u / 610.0, v / 1400.0, salt(t.seed, 0x1A0D31ull), 2);
+        float const fork = noise::perlin2D(u / 490.0, v / 440.0, salt(t.seed, 0x1A0D32ull));
+        float const spine = noise::clamp01(1.0f - 2.0f * std::abs(axis));
+        float const spur = noise::clamp01(1.0f - 2.6f * std::abs(axis - 0.52f * fork));
+        return std::max(spine * spine, spur * spur * (0.93f - 0.45f * std::abs(fork)));
     };
 
     switch (t.variant % 3u) {
@@ -286,25 +288,18 @@ shapeKarst(LandformTraits const& t, double wx, double wz, float presence, Landfo
             if (unit(h, 1u) >= threshold * presence) {
                 continue;
             }
-            float const d      = static_cast<float>(std::sqrt((px - gx) * (px - gx) + (pz - gz) * (pz - gz)));
+            float const radius = cone ? 0.42f + 0.16f * unit(h, 2u) : 0.26f + 0.14f * unit(h, 2u);
+            float const d = outlineDistance(gx - px, gz - pz, radius * 1.14, radius * 0.81, h, 0.42f);
+            if (d >= 1.0f) continue;
             float const towerH = 0.55f + 0.45f * unit(h, 3u);
             if (cone) {
-                float const radius = 0.42f + 0.16f * unit(h, 2u);
-                if (d >= radius) {
-                    continue;
-                }
-                float const p = std::pow(1.0f - d / radius, 1.4f);
+                float const p = std::pow(1.0f - d, 1.4f);
                 tower         = std::max(tower, p * towerH);
                 side          = std::max(side, p);
                 continue;
             }
-            float const radius = 0.26f + 0.14f * unit(h, 2u);
-            float const s      = 1.0f - noise::smootherstep(radius * 0.55f, radius, d);
-            if (s <= 0.0f) {
-                continue;
-            }
-            float const tt   = noise::clamp01(d / radius);
-            float const dome = (1.0f - tt * tt) * 0.25f * s;
+            float const s    = 1.0f - noise::smootherstep(0.55f, 1.0f, d);
+            float const dome = (1.0f - d * d) * 0.25f * s;
             tower            = std::max(tower, (s * 0.8f + dome) * towerH);
             side             = std::max(side, s);
         }
@@ -333,9 +328,22 @@ shapeKarst(LandformTraits const& t, double wx, double wz, float presence, Landfo
     float const   b =
         noise::smootherstep(-0.15f, 0.30f, noise::fbm2D(wx / L, wz / L, salt(t.seed, 0x1A0D50ull), 3, 2.0f, 0.5f));
     float const rim   = 4.0f * b * (1.0f - b);
+    float const dry = t.climate ? t.climate->hotDry : aridityAt(wx, wz, t.seed);
+    float const floor = noise::smoothstep(0.65f, 0.96f, b);
+    float const shoreSteps = 0.5f * (noise::smoothstep(0.28f, 0.37f, b) + noise::smoothstep(0.58f, 0.66f, b));
+    auto const [u, v] = rotate(wx / t.scale, wz / t.scale, t.angle);
+    float const knob = noise::smoothstep(0.20f, 0.48f, noise::perlin2D(u / 105.0, v / 140.0, salt(t.seed, 0xD150)));
+    float const flat = floor * dry * (1.0f - knob);
+    float const wind = noise::perlin2D(u / 22.0, v / 138.0, salt(t.seed, 0xD151));
+    float const yardang = noise::smoothstep(0.15f, 0.4f, wind);
+    float const wash = 1.0f - noise::smoothstep(0.025f, 0.11f, std::abs(noise::fbm2D(u / 210.0, v / 145.0, salt(t.seed, 0xD152), 2)));
+    shape.deposits.playa = flat * (1.0f - yardang);
+    shape.deposits.wash = flat * wash;
     shape.offsetDelta = -depth * b + depth * 0.3f * rim
                       + 0.008f * noise::perlin2D(wx / 120.0, wz / 120.0, salt(t.seed, 0x1A0D51ull));
-    shape.flatten = b * 0.6f;
+    shape.offsetDelta += depth * (0.32f * (b - shoreSteps) + floor * knob * 1.2f
+                                 + flat * (0.55f + 0.38f * yardang - 0.16f * wash));
+    shape.flatten = b * (0.6f + 0.35f * flat);
     return shape;
 }
 
@@ -343,22 +351,27 @@ shapeKarst(LandformTraits const& t, double wx, double wz, float presence, Landfo
     // 单面山：沿倾向缓缓抬升的倾斜岩层面，末端以陡崖断开，再起下一级；多级陡崖平行排列。
     LandformShape shape{};
     auto const [u, v]   = rotate(wx, wz, t.angle);
-    double const lambda = 300.0 * t.scale;
+    bool const hogback = (t.variant % 2u) == 1u;
+    double const lambda = (hogback ? 165.0 : 300.0) * t.scale;
     float const  warp =
         0.6f * noise::fbm2D(wx / (700.0 * t.scale), wz / (700.0 * t.scale), salt(t.seed, 0x1A0D60ull), 2, 2.0f, 0.5f);
     double const    tt     = u / lambda + static_cast<double>(warp);
     double const    k      = std::floor(tt);
     float const     f      = static_cast<float>(tt - k);
-    constexpr float kScarp = 0.9f;
+    float const kScarp = hogback ? 0.60f : 0.83f;
     // f 从 0 到 kScarp 为缓倾的岩层面，kScarp 到 1 为陡崖；f = 0 与 f = 1 处高度都为 0，跨级连续。
-    float const h     = f < kScarp ? std::pow(f / kScarp, 1.3f) : 1.0f - noise::smootherstep(kScarp, 1.0f, f);
+    float const h = f < kScarp ? std::pow(f / kScarp, hogback ? 3.1f : 1.3f)
+                               : 1.0f - noise::smootherstep(kScarp, hogback ? 0.82f : 0.93f, f);
+    float const apron = noise::smoothstep(kScarp, hogback ? 0.8f : 0.91f, f)
+                      * (1.0f - noise::smoothstep(hogback ? 0.8f : 0.91f, 1.0f, f));
     auto const  level = static_cast<int32_t>(k);
     float const layer = 0.6f + 0.4f * noise::hashToUnit(noise::cellHash2D(level, 0, salt(t.seed, 0x1A0D61ull)));
     float const strike =
         0.7f
         + 0.3f * noise::perlin2D(v / (900.0 * t.scale), static_cast<double>(level) * 1.37, salt(t.seed, 0x1A0D62ull));
     float const amp   = cfg.cuestaHeight * t.amplitude;
-    shape.offsetDelta = amp * h * layer * strike + 0.02f * t.amplitude;
+    shape.offsetDelta = amp * (h + 0.23f * apron) * layer * strike + 0.02f * t.amplitude;
+    shape.talus = apron;
     float const c     = noise::smootherstep(kScarp - 0.04f, 1.0f, f);
     shape.rugged      = 0.8f * 4.0f * c * (1.0f - c);
     shape.flatten     = 0.3f * (1.0f - c);
@@ -389,10 +402,29 @@ shapeKarst(LandformTraits const& t, double wx, double wz, float presence, Landfo
     return shape;
 }
 
+// 河网和坡度估算会反复访问同一火山，子区只在火山中心查询一次。
+uint32_t volcanoVariant(LandformTraits const& t, uint32_t vent, double px, double pz) noexcept {
+    struct Entry {
+        uint64_t seed{};
+        double x{}, z{};
+        uint32_t variant{}, province{};
+        bool valid{};
+    };
+    thread_local std::array<Entry, 32> cache{};
+    auto& e = cache[vent % cache.size()];
+    if (!e.valid || e.seed != t.seed || e.x != px || e.z != pz || e.province != t.variant) {
+        auto const subs = sampleSoftVoronoi(px, pz, salt(t.seed, 0x5A8E), 450.0, 120.0);
+        auto const& sub = *std::max_element(subs.cells.begin(), subs.cells.begin() + subs.count,
+            [](SoftCell const& a, SoftCell const& b) { return a.weight < b.weight; });
+        e = {t.seed, px, pz, (t.variant + noise::rehash(sub.hash, 0xB2u)) % 3u, t.variant, true};
+    }
+    return e.variant;
+}
+
 [[nodiscard]] LandformShape
 shapeVolcano(LandformTraits const& t, double wx, double wz, float presence, LandformConfig const& cfg) noexcept {
-    // 火山群：格点上随机出现层状火山（小火口）或破火山口（大而平的火口），锥体为下凹剖面。
-    // 半径小于半个格距且格点抖动有限，3x3 邻域即可覆盖。
+    // 在火山中心选择子区类型，避免同一座火山在子区边界被切成两种剖面。
+    // 山麓最远仍在一个格距内，3x3 邻域即可覆盖。
     LandformShape  shape{};
     double const   spacing = static_cast<double>(std::clamp(cfg.volcanoSpacing, 300, 3000)) * t.scale;
     double const   gx      = wx / spacing;
@@ -413,31 +445,66 @@ shapeVolcano(LandformTraits const& t, double wx, double wz, float presence, Land
             double const px = static_cast<double>(cx + ox) + 0.5 + (noise::hashToUnit(h) - 0.5f) * 0.5;
             double const pz = static_cast<double>(cz + oz) + 0.5 + (unit(h, 4u) - 0.5f) * 0.5;
             float const  R  = 0.28f + 0.14f * unit(h, 2u);
-            float const  d =
-                static_cast<float>(std::sqrt((px - gx) * (px - gx) + (pz - gz) * (pz - gz))) / R;
-            if (d >= 1.0f) {
+            double const dx = gx - px, dz = gz - pz;
+            if (std::hypot(dx, dz) > R * 2.45) continue;
+            auto const variant = volcanoVariant(t, h, px * spacing, pz * spacing);
+            if (variant == 2u) {
+                for (uint32_t j = 0; j < 5; ++j) {
+                    uint32_t const plug = noise::rehash(h, 20 + j);
+                    float const radius = R * (0.10f + 0.12f * unit(plug, 1));
+                    float const d = outlineDistance(dx - R * (unit(plug, 2) - 0.5f),
+                        dz - R * (unit(plug, 3) - 0.5f), radius, 0.73 * radius, plug, 0.40f);
+                    float const body = 1.0f - noise::smoothstep(0.52f, 1.0f, d);
+                    float const value = body * (0.28f + 0.45f * unit(plug, 4)) * (1.0f - 0.22f * d);
+                    if (value > cone) { cone = value; crater = 0.0f; shape.deposits.lavaFlow = 0.0f; }
+                    volc = std::max(volc, body);
+                }
                 continue;
             }
-            bool const  caldera = unit(h, 5u) < 0.3f;
+            bool const shield = variant == 1u;
+            float const radius = shield ? R * 1.54f : R;
+            float const flank = outlineDistance(dx, dz, radius * 1.15, radius * 0.89, h, 0.38f);
+            if (flank >= 1.0f) {
+                continue;
+            }
+            bool const  caldera = !shield && unit(h, 5u) < 0.3f;
             float const c       = caldera ? 0.30f + 0.10f * unit(h, 6u) : 0.10f + 0.08f * unit(h, 6u);
+            float d = flank;
+            if (flank < 2.4f * c) {
+                // 火口有自己的中心和走向，越过口缘后逐渐接回山腰。
+                double const vent = radius * c;
+                float const lip = outlineDistance(
+                    dx - vent * 0.55 * (unit(h, 7u) - 0.5f), dz - vent * 0.55 * (unit(h, 8u) - 0.5f),
+                    vent * 1.10, vent * 0.85, noise::rehash(h, 9u), 0.28f, 4.0f
+                );
+                d = noise::clamp01(noise::lerp(lip * c, flank, noise::smoothstep(1.3f, 2.4f, flank / c)));
+            }
             float const depth   = caldera ? 0.45f : 0.30f;
             float const rim     = profile(c);
             float const hgt =
                 d >= c ? profile(d)
                        : rim * (1.0f - depth * (1.0f - noise::smootherstep(caldera ? 0.6f : 0.0f, 1.0f, d / c)));
-            float const value = hgt * (0.6f + 0.5f * unit(h, 3u));
+            auto const [across, along] = rotate(dx / radius, dz / radius, t.angle);
+            float const fissure = 1.0f - noise::smoothstep(0.02f, 0.10f, static_cast<float>(std::abs(
+                across - 0.12 * std::sin(5.0 * along))));
+            float const bench = (1.0f - noise::smoothstep(0.60f, 0.68f, d)) * noise::smoothstep(0.23f, 0.35f, d);
+            float const value = (shield ? 0.49f * hgt + 0.055f * bench + 0.065f * fissure * (1.0f - d) : hgt)
+                              * (0.6f + 0.5f * unit(h, 3u));
             if (value > cone) {
                 cone   = value;
                 crater = d < c ? 1.0f - d / c : 0.0f;
+                double const azimuth = std::atan2(dz, dx);
+                float const lanes = static_cast<float>(std::abs(std::sin(3.0 * azimuth + unit(h, 10) * kTwoPi
+                                                       + 1.2 * flank + 0.4 * std::sin(8.0 * flank))));
+                shape.deposits.lavaFlow = noise::smoothstep(c, c + 0.10f, d) * (1.0f - noise::smoothstep(0.78f, 1.0f, d))
+                                        * std::max(shield ? fissure : 0.0f, 1.0f - noise::smoothstep(0.04f, 0.24f, lanes));
             }
-            volc = std::max(volc, 1.0f - noise::smootherstep(0.75f, 1.0f, d));
+            volc = std::max(volc, 1.0f - noise::smootherstep(0.75f, 1.0f, flank));
         }
     }
-    // 熔岩冲沟：锥面上叠加细小起伏，避免完美圆锥。
-    float const gully = 0.9f + 0.1f * noise::perlin2D(wx / 36.0, wz / 36.0, salt(t.seed, 0x1A0D71ull));
     float const amp   = cfg.volcanoHeight * t.amplitude;
     shape.offsetDelta = 0.015f * presence;
-    shape.featureDelta = amp * cone * gully;
+    shape.featureDelta = amp * cone;
     shape.rugged      = 0.35f * volc;
     shape.flatten     = 0.3f * (1.0f - volc) * presence;
     shape.volcanic    = volc;
@@ -473,7 +540,7 @@ shapeButte(LandformTraits const& t, double wx, double wz, float presence, Landfo
                 continue;
             }
             float const R = 0.18f + 0.16f * unit(h, 2u);
-            float const d = static_cast<float>(std::sqrt((px - gx) * (px - gx) + (pz - gz) * (pz - gz))) / R;
+            float const d = outlineDistance(gx - px, gz - pz, R * 1.23, R * 0.78, h, mesa ? 0.43f : 0.32f, 1.55f);
             // 从崖壁外缘向平地堆积，圆顶孤丘的落石带较弱。
             float const apron = noise::smoothstep(0.80f, 1.02f, d) * (1.0f - noise::smoothstep(1.02f, 1.55f, d));
             shape.talus = std::max(shape.talus, apron * presence * (mesa ? 1.0f : 0.48f));
@@ -481,7 +548,7 @@ shapeButte(LandformTraits const& t, double wx, double wz, float presence, Landfo
                 continue;
             }
             float const s = mesa ? (1.0f - noise::smootherstep(0.7f, 1.0f, d)) * (0.97f + 0.03f * (1.0f - d * d))
-                                 : std::pow(1.0f - d * d, 0.6f);
+                                 : std::pow(1.0f - d * d, 0.6f) * (1.0f - noise::smoothstep(0.78f, 1.0f, d));
             tower = std::max(tower, s * (0.55f + 0.65f * unit(h, 3u)));
             side  = std::max(side, s);
         }
@@ -739,7 +806,10 @@ enum class Subform { Ordinary, Sinkholes, GlacialValley, Tepui, Badlands, Morain
             double const px = cx + dx + 0.2 + 0.6 * unit(h, 1u);
             double const pz = cz + dz + 0.2 + 0.6 * unit(h, 2u);
             float const radius = 0.23f + 0.22f * unit(h, 3u);
-            float const d = static_cast<float>(std::hypot(gx - px, gz - pz)) / radius;
+            float const d = outlineDistance(
+                gx - px, gz - pz, radius * (moraine ? 1.30 : 1.10), radius * (moraine ? 0.74 : 0.90),
+                h, moraine ? 0.31f : 0.46f
+            );
             float const pit = 1.0f - noise::smootherstep(moraine ? 0.25f : 0.69f, 1.0f, d);
             depth = std::max(depth, pit * (0.65f + 0.35f * unit(h, 4u)));
             floorMask = std::max(floorMask, pit);
@@ -757,22 +827,40 @@ enum class Subform { Ordinary, Sinkholes, GlacialValley, Tepui, Badlands, Morain
 }
 
 [[nodiscard]] LandformShape shapeGlacialValley(
-    LandformTraits const& t, Uv local, LandformConfig const& cfg
+    LandformTraits const& t, Uv local, LandformConfig const& cfg, LandformShape shape
 ) noexcept {
     double const u = local.u / t.scale, v = local.v / t.scale;
     // 谷头位于子区中心，向负 v 收成半圆冰斗，向正 v 延伸为宽底 U 谷。
     double const bend = noise::fbm2D(u / 440.0, v / 620.0, salt(t.seed, 0xD103u), 3);
     float const cross = static_cast<float>(std::abs(u / 100.0 + 0.85 * bend));
     float const d = static_cast<float>(std::hypot(cross, std::min(0.0, v) / 112.0));
-    float const wall = noise::clamp01((d - 0.25f) / 0.75f);
-    float const valley = 1.0f - wall * wall;
+    float const valley = 1.0f - noise::smootherstep(0.25f, 1.05f, d);
     float const descent = noise::smoothstep(0.0f, 300.0f, static_cast<float>(v));
-    float const upland = 0.80f + 0.44f * noise::ridged2D(u / 510.0, v / 620.0, salt(t.seed, 0xD109u), 3);
-    LandformShape shape{};
-    shape.offsetDelta = cfg.alpineHeight * t.amplitude * noise::lerp(upland, 0.64f - 0.25f * descent, valley);
-    shape.rugged = wall;
-    shape.flatten = valley;
-    shape.glacier = (1.0f - noise::smootherstep(0.28f, 0.63f, d)) * (1.0f - 0.45f * descent);
+    float const amp = cfg.alpineHeight * t.amplitude;
+    float const floor = std::min(shape.offsetDelta * 0.68f, amp * (0.44f - 0.20f * descent));
+    float const levee = (1.0f - noise::smoothstep(0.035f, 0.19f, std::abs(d - 0.64f)))
+                      * noise::smoothstep(-60.0f, 40.0f, static_cast<float>(v));
+    shape.offsetDelta = noise::lerp(shape.offsetDelta, floor, valley) + amp * 0.075f * levee;
+    shape.rugged *= 1.0f - valley;
+    shape.jagSignal *= 1.0f - valley;
+    shape.flatten = noise::lerp(shape.flatten, 1.0f, valley);
+    float const along = static_cast<float>(v);
+    float const tongueEnd = 99.0f - 45.0f * cross * cross;
+    float const outlet = along - tongueEnd;
+    float const arc = (1.0f - noise::smoothstep(4.0f, 18.0f, std::abs(outlet)))
+                    * (1.0f - noise::smoothstep(0.68f, 0.98f, cross));
+    float const run = noise::smoothstep(-6.0f, 108.0f, outlet);
+    float const spread = 0.18f + 0.72f * run;
+    float const fan = noise::smoothstep(-12.0f, 8.0f, outlet) * (1.0f - noise::smoothstep(96.0f, 166.0f, outlet))
+                    * (1.0f - noise::smoothstep(0.65f * spread, spread, cross));
+    float const split = static_cast<float>(std::abs(std::sin(outlet / 32.0))) * spread * 0.54f;
+    float const branch = 1.0f - noise::smoothstep(0.035f, 0.125f, std::abs(cross - split));
+    shape.deposits.fan = fan;
+    shape.deposits.braid = fan * branch;
+    shape.moraine = std::max(levee, arc);
+    shape.offsetDelta += amp * (0.085f * arc * noise::smoothstep(0.05f, 0.16f, cross)
+                              + fan * (0.055f * (1.0f - run) - 0.037f * branch));
+    shape.glacier = (1.0f - noise::smootherstep(0.28f, 0.63f, d)) * (1.0f - noise::smoothstep(-28.0f, 0.0f, outlet));
     return shape;
 }
 
@@ -817,13 +905,23 @@ enum class Subform { Ordinary, Sinkholes, GlacialValley, Tepui, Badlands, Morain
     auto const [u, v] = rotate(cell.localX, cell.localZ, t.angle);
     float const width = 100.0f * t.scale;
     float const bend = 0.4f * width * noise::perlin2D(v / 510.0, 0.0, salt(t.seed, 0xD107u));
-    float const floor = 1.0f - noise::smootherstep(0.82f * width, width, static_cast<float>(std::abs(u + bend)));
+    float const side = static_cast<float>((u + bend) / width);
+    float const fault = noise::perlin2D(v / (width * 3.2), side < 0.0f ? 3.7 : 8.3, salt(t.seed, 0xD10Au));
+    float const r = std::abs(side) / (1.0f + 0.24f * fault);
+    float const inner = noise::smootherstep(0.60f, 0.82f, r);
+    float const outer = noise::smootherstep(1.02f, 1.28f, r);
+    float const shoulder = 1.0f - noise::smootherstep(1.36f, 2.50f, r);
+    float const floor = 1.0f - inner;
     LandformShape shape{};
+    shape.offsetDelta = presence * t.amplitude * shoulder
+                      * (-0.27f + 0.15f * inner + (0.22f + 0.08f * fault) * outer);
+    shape.flatten = presence * floor;
+    shape.rugged = presence * 4.0f * (inner * (1.0f - inner) + outer * (1.0f - outer));
     if (floor > 0.0f) {
         float const w = presence * floor;
-        shape.offsetDelta = -0.27f * t.amplitude * w;
-        shape.flatten = w;
-        shape.rugged = presence * 4.0f * floor * (1.0f - floor);
+        float const vent = noise::perlin2D(x / 46.0, z / 46.0, salt(t.seed, 0xD157));
+        shape.deposits.spring = w * noise::smoothstep(0.32f, 0.55f, vent);
+        shape.offsetDelta -= 0.026f * shape.deposits.spring;
         SoftVoronoi const sub = sampleSoftVoronoi(x, z, salt(t.seed, 0x5A8E), 450.0, 120.0);
         float basinWeight = 0.0f;
         for (size_t i = 0; i < sub.count; ++i) {
@@ -834,24 +932,60 @@ enum class Subform { Ordinary, Sinkholes, GlacialValley, Tepui, Badlands, Morain
     return shape;
 }
 
+// 顺坡取样把同一尺度的起伏沿流向拉长，保留横坡的山嘴和冲沟。
+float slopeChannels(double x, double z, double dx, double dz, double scale, uint64_t seed) noexcept {
+    x /= scale;
+    z /= scale;
+    float sum = 0.0f;
+    for (int i = -2; i <= 2; ++i) {
+        sum += noise::perlin2D(x + i * 0.50 * dx, z + i * 0.50 * dz, seed);
+    }
+    return 1.0f - noise::smoothstep(0.025f, 0.21f, std::abs(sum * 0.2f));
+}
+
 [[nodiscard]] LandformShape evaluateVariant(
     Landform kind,
     LandformTraits const& t,
     double wx,
     double wz,
     float presence,
+    float horizontalScale,
     LandformConfig const& cfg
 ) noexcept {
     LandformShape shape{};
     switch (kind) {
     case Landform::Hills:
-        shape = shapeHills(t, wx, wz, cfg);
+    case Landform::Alpine:
+    case Landform::Volcano: {
+        auto const sample = [&](double x, double z) {
+            if (kind == Landform::Volcano) return shapeVolcano(t, x, z, presence, cfg);
+            return kind == Landform::Alpine ? shapeAlpine(t, x, z, cfg) : shapeHills(t, x, z, cfg);
+        };
+        shape = sample(wx, wz);
+        bool const volcano = kind == Landform::Volcano;
+        if (volcano && shape.featureDelta <= 0.0f) return shape;
+        double const step = std::max(8.0 * t.scale, 4.0 / horizontalScale);
+        float const height = shape.offsetDelta + shape.featureDelta;
+        auto const xNext = sample(wx + step, wz);
+        auto const zNext = sample(wx, wz + step);
+        double const dx = xNext.offsetDelta + xNext.featureDelta - height;
+        double const dz = zNext.offsetDelta + zNext.featureDelta - height;
+        double const rise = std::hypot(dx, dz);
+        float const slope = static_cast<float>(rise * 128.0 / (step * horizontalScale));
+        float const drain = noise::smoothstep(0.025f, 0.38f, slope) * (1.0f - shape.crater);
+        if (drain > 0.0f) {
+            double const scale = std::max(58.0 * t.scale, 40.0 / horizontalScale);
+            float const main = slopeChannels(wx, wz, dx / rise, dz / rise, scale, salt(t.seed, 0xA45u));
+            float const fine = slopeChannels(wx, wz, dx / rise, dz / rise, scale * 0.42, salt(t.seed, 0xA46u));
+            float const cut = drain * t.amplitude * (5.0f * main + 3.2f * drain * fine - 1.4f) / 128.0f;
+            if (volcano) shape.featureDelta -= cut * noise::smoothstep(0.0f, 0.09f, shape.featureDelta);
+            else shape.offsetDelta -= cut;
+        }
+        if (volcano) return shape;
         break;
+    }
     case Landform::Plateau:
         shape = shapePlateau(t, wx, wz, cfg);
-        break;
-    case Landform::Alpine:
-        shape = shapeAlpine(t, wx, wz, cfg);
         break;
     case Landform::Karst:
         return shapeKarst(t, wx, wz, presence, cfg);
@@ -864,8 +998,6 @@ enum class Subform { Ordinary, Sinkholes, GlacialValley, Tepui, Badlands, Morain
     case Landform::Folded:
         shape = shapeFolded(t, wx, wz, cfg);
         break;
-    case Landform::Volcano:
-        return shapeVolcano(t, wx, wz, presence, cfg);
     case Landform::Butte:
         return shapeButte(t, wx, wz, presence, cfg);
     case Landform::Vanilla:
@@ -874,6 +1006,10 @@ enum class Subform { Ordinary, Sinkholes, GlacialValley, Tepui, Badlands, Morain
         break;
     }
     shape.offsetDelta *= presence;
+    shape.talus *= presence;
+    SurfaceDeposits weighted{};
+    weighted.add(shape.deposits, presence);
+    shape.deposits = weighted;
     shape.rugged      *= presence;
     shape.flatten     *= presence;
     shape.jagSignal   *= presence;
@@ -894,8 +1030,8 @@ LandformShape evaluateBaseLandform(
     if (kind == Landform::Rift) {
         return shapeRift(cell, traits, wx, wz, presence, cfg);
     }
-    if (kind == Landform::Cuesta || kind == Landform::Volcano) {
-        return evaluateVariant(kind, traits, wx, wz, presence, cfg);
+    if (kind == Landform::Volcano) {
+        return evaluateVariant(kind, traits, wx, wz, presence, horizontalScale, cfg);
     }
 
     uint64_t const subSeed = salt(traits.seed, 0x5A8E);
@@ -909,6 +1045,7 @@ LandformShape evaluateBaseLandform(
     for (size_t i = 0; i < subregions.count; ++i) {
         SoftCell const& sub = subregions.cells[i];
         float const weight = sub.weight * presence;
+        uint32_t const variant = (traits.variant + noise::rehash(sub.hash, 0xB2u)) % variantCount;
         Subform const form = pickSubform(kind, sub, traits.climate, worldSeed, horizontalScale);
         if (form != Subform::Ordinary) {
             LandformShape shape{};
@@ -920,8 +1057,14 @@ LandformShape evaluateBaseLandform(
             case Subform::GlacialValley:
             case Subform::Tepui: {
                 Uv const local = rotate(subregions.x - sub.px, subregions.z - sub.pz, traits.angle);
-                shape = form == Subform::Tepui ? shapeTepui(traits, local, sub.hash)
-                                               : shapeGlacialValley(traits, local, cfg);
+                if (form == Subform::Tepui) {
+                    shape = shapeTepui(traits, local, sub.hash);
+                } else {
+                    auto alpine = traits;
+                    alpine.variant = variant;
+                    auto base = evaluateVariant(kind, alpine, wx, wz, 1.0f, horizontalScale, cfg);
+                    shape = shapeGlacialValley(alpine, local, cfg, base);
+                }
                 break;
             }
             case Subform::Badlands:
@@ -933,7 +1076,10 @@ LandformShape evaluateBaseLandform(
             out.offsetDelta += weight * shape.offsetDelta;
             out.flatten += weight * shape.flatten;
             out.rugged += weight * shape.rugged;
+            out.jagSignal += weight * shape.jagSignal;
             out.glacier += weight * shape.glacier;
+            out.moraine += weight * shape.moraine;
+            out.deposits.add(shape.deposits, weight);
             if (form == Subform::Moraine) out.moraine += weight;
             continue;
         }
@@ -947,7 +1093,6 @@ LandformShape evaluateBaseLandform(
             }
         }
         // 汇总同一变体的子区，避免对同一形状反复求值。
-        uint32_t const variant = (traits.variant + noise::rehash(sub.hash, 0xB2u)) % variantCount;
         variantWeights[variant] += weight;
     }
 
@@ -960,6 +1105,7 @@ LandformShape evaluateBaseLandform(
         out.gullyWall = badlandsWeight * shape.gullyWall;
     }
     auto const blend = [&out](LandformShape const& shape) {
+        out.deposits.add(shape.deposits, 1.0f);
         out.offsetDelta += shape.offsetDelta;
         out.featureDelta = std::max(out.featureDelta, shape.featureDelta);
         out.rugged      += shape.rugged;
@@ -970,16 +1116,16 @@ LandformShape evaluateBaseLandform(
     for (uint32_t variant = 0; variant < variantCount; ++variant) {
         if (variantWeights[variant] > 0.0f) {
             traits.variant = variant;
-            blend(evaluateVariant(kind, traits, wx, wz, variantWeights[variant], cfg));
+            blend(evaluateVariant(kind, traits, wx, wz, variantWeights[variant], horizontalScale, cfg));
         }
     }
     if (companionWeight > 0.0f) {
         traits.variant = 1u;
         if (kind == Landform::Alpine) {
             traits.scale *= 0.55f;
-            blend(evaluateVariant(Landform::Basin, traits, wx, wz, companionWeight, cfg));
+            blend(evaluateVariant(Landform::Basin, traits, wx, wz, companionWeight, horizontalScale, cfg));
         } else {
-            blend(evaluateVariant(Landform::Butte, traits, wx, wz, companionWeight, cfg));
+            blend(evaluateVariant(Landform::Butte, traits, wx, wz, companionWeight, horizontalScale, cfg));
         }
     }
     if (canyonWeight > 0.0f) {
@@ -1009,7 +1155,10 @@ LandformShape evaluateLandform(
     float const broad = noise::perlin2D(x, z, salt(traits.seed, 0xA41u));
     float const mid = noise::perlin2D(x * 4.0, z * 4.0, salt(traits.seed, 0xA42u));
     float detail = presence * (2.5f * broad + 1.5f * mid);
-    if (rough > 0.0f) {
+    bool const eroded = cell.kind == Landform::Alpine || cell.kind == Landform::Hills || cell.kind == Landform::Volcano;
+    if (eroded) {
+        detail *= 0.35f;
+    } else if (rough > 0.0f) {
         float const fine = noise::perlin2D(x * 8.0, z * 8.0, salt(traits.seed, 0xA43u));
         float const grit = noise::perlin2D(x * 16.0, z * 16.0, salt(traits.seed, 0xA44u));
         detail += rough * (6.0f * fine + 3.0f * grit);
@@ -1022,6 +1171,45 @@ LandformShape evaluateLandform(
     shape.bare = std::min(presence, std::max(shape.talus, patch * (0.80f * presence + 0.20f * rough)));
     shape.scrub = (presence - shape.bare) * (1.0f - patch);
     return shape;
+}
+
+LandformShape transitionLandform(LandformSample const& sample, LandformConfig const& cfg, float vanillaOffset) noexcept {
+    LandformShape out{};
+    for (size_t i = 0; i < sample.count; ++i) {
+        auto const& high = sample.cells[i];
+        bool const plateau = high.kind == Landform::Plateau;
+        if (!plateau && high.kind != Landform::Alpine && high.kind != Landform::Folded) continue;
+        for (size_t j = 0; j < sample.count; ++j) {
+            auto const& low = sample.cells[j];
+            if (low.traits.seed == high.traits.seed) continue;
+            if (plateau ? low.kind != Landform::Karst : (low.kind != Landform::Vanilla && low.kind != Landform::Basin)) continue;
+            float edge = 4.0f * high.weight * low.weight;
+            if (low.kind == Landform::Vanilla) edge *= 1.0f - noise::smoothstep(-0.31f, -0.13f, vanillaOffset);
+            if (edge <= 0.0001f) continue;
+            double const dx = high.localX - low.localX, dz = high.localZ - low.localZ;
+            double const length = std::hypot(dx, dz);
+            double const along = (high.localX * dx + high.localZ * dz) / length - length * 0.5;
+            double const across = (high.localZ * dx - high.localX * dz) / length;
+            auto const seed = salt(high.traits.seed, low.traits.seed);
+            float const run = noise::smoothstep(-0.40f, 0.65f, static_cast<float>(along) / std::max(16, cfg.blendWidth));
+            double const slots = across / (230.0 * high.traits.scale)
+                               + 0.52 * noise::perlin2D(across / 410.0, along / 300.0, seed);
+            float const distance = static_cast<float>(std::abs(slots - std::round(slots)));
+            if (plateau) {
+                // 台地崖脚被溶沟分割为低矮的石灰岩台阶。
+                float const bench = noise::smoothstep(0.06f, 0.18f, distance) * (1.0f - run);
+                out.offsetDelta += edge * cfg.plateauHeight * (0.25f * bench - 0.12f * (1.0f - bench));
+                continue;
+            }
+            float const width = noise::lerp(0.08f, 0.47f, run);
+            float const fan = edge * (1.0f - noise::smoothstep(0.32f * width, width, distance));
+            float const height = high.kind == Landform::Alpine ? cfg.alpineHeight : cfg.foldedHeight;
+            out.offsetDelta += height * (edge * 0.045f + fan * (0.16f - 0.12f * run));
+            out.flatten += fan * 0.5f;
+            out.deposits.fan += fan;
+        }
+    }
+    return out;
 }
 
 Landform dominantLandform(LandformWeights const& weights) noexcept {

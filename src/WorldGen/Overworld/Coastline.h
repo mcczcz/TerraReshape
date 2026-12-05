@@ -10,13 +10,16 @@ struct OverworldNoises3d;
 
 namespace terra_reshape::worldgen {
 
-enum class CoastStyle : uint8_t { Vanilla, Cliffs, Stacks, Fjord, Seamount, VolcanicIsland, Atoll, Trench, Count };
+enum class CoastStyle : uint8_t { Vanilla, Cliffs, Stacks, Fjord, Seamount, VolcanicIsland, Atoll, Trench,
+                                  Dunes, Spit, Platform, Count };
 
 inline constexpr size_t kCoastStyleCount = static_cast<size_t>(CoastStyle::Count);
 
 using CoastWeights = std::array<float, kCoastStyleCount>;
 
 struct CoastShape {
+    float        cove = 0.0f;
+    float        dunes{}, platform{};
     float        surfErosion = 0.0f; // 迎浪崖面和实际海蚀柱的覆盖度
     float        offsetDelta = 0.0f; // 叠加到 offset 的增量：海崖抬升、海蚀柱与小岛、峡湾两岸抬升
     float        carveY      = 0.0f; // 峡湾谷底目标高度（方块）

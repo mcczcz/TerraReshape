@@ -11,6 +11,7 @@ struct ProvinceClimate {
     float cold;
     float wet;
     float inlandRelief;
+    float maritime;
 };
 
 [[nodiscard]] ProvinceClimate sampleProvinceClimate(

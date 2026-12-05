@@ -63,6 +63,9 @@ struct CoastConfig {
     float cliffWeight         = 1.5f;
     float stackWeight         = 1.0f;
     float fjordWeight         = 0.8f;
+    float duneWeight          = 0.85f;
+    float spitWeight          = 0.55f;
+    float platformWeight      = 0.60f;
     float cliffHeight         = 0.16f;
     float stackHeight         = 0.20f;
     int   stackSpacing        = 72;

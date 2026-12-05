@@ -8,11 +8,14 @@
 #include "mod/Global.h"
 #include "ll/api/memory/Hook.h"
 #include "mc/world/level/BlockSource.h"
+#include "mc/world/level/IBlockWorldGenAPI.h"
 #include "mc/world/level/ChunkBlockPos.h"
 #include "mc/world/level/block/Block.h"
 #include "mc/world/level/block/registry/BlockTypeRegistry.h"
 #include "mc/world/level/biome/Biome.h"
 #include "mc/world/level/chunk/LevelChunk.h"
+#include "mc/world/level/chunk/ChunkViewSource.h"
+#include "mc/world/level/levelgen/feature/helpers/tree_helper/TreeHelper.h"
 #include "mc/world/level/levelgen/synth/OverworldNoises3d.h"
 #include "mc/world/level/levelgen/v1/OverworldGeneratorMultinoise.h"
 
@@ -152,6 +155,7 @@ struct Palette {
     ::Block const* orchid = nullptr;
     std::vector<::Block const*> meadowFlowers;
     BlockSet plantSoil;
+    BlockSet barrenTreeBase;
     TreeBlocks oak{}, birch{}, spruce{};
     ::Block const* moss = nullptr;
     ::Block const* mud = nullptr;
@@ -161,6 +165,8 @@ struct Palette {
     ::Block const* diorite = nullptr;
     ::Block const* mossyCobble = nullptr;
     ::Block const* cobble = nullptr;
+    ::Block const* basalt{}, *obsidian{}, *ash{}, *saltCrust{}, *blackstone{};
+    ::Block const* andesite{}, *deepslate{}, *sandstone{}, *redSandstone{};
 
     std::vector<::Block const*> strataStone;
     std::vector<::Block const*> strataDry;
@@ -210,6 +216,15 @@ struct Palette {
     p.diorite = findBlock("minecraft:diorite");
     p.mossyCobble = findBlock("minecraft:mossy_cobblestone");
     p.cobble = findBlock("minecraft:cobblestone");
+    p.basalt = findBlock("minecraft:smooth_basalt");
+    p.obsidian = findBlock("minecraft:obsidian");
+    p.ash = findBlock("minecraft:gray_concrete_powder");
+    p.saltCrust = findBlock("minecraft:white_terracotta");
+    p.blackstone = findBlock("minecraft:blackstone");
+    p.andesite = findBlock("minecraft:andesite");
+    p.deepslate = findBlock("minecraft:deepslate");
+    p.sandstone = findBlock("minecraft:sandstone");
+    p.redSandstone = findBlock("minecraft:red_sandstone");
     if (!p.shortGrass) {
         p.shortGrass = findBlock("minecraft:tallgrass");
     }
@@ -237,6 +252,11 @@ struct Palette {
     p.volcanic   = findBlocks({"minecraft:smooth_basalt", "minecraft:basalt", "minecraft:blackstone", "minecraft:tuff"});
     p.scree      = findBlocks({"minecraft:gravel", "minecraft:cobblestone", "minecraft:andesite", "minecraft:gravel"});
     p.alpineRock = findBlocks({"minecraft:stone", "minecraft:andesite", "minecraft:stone", "minecraft:gravel"});
+    for (auto const* materials : {&p.strataStone, &p.strataDry, &p.volcanic, &p.scree}) {
+        for (auto* block : *materials) p.barrenTreeBase.add(block);
+    }
+    for (auto* block : {p.deepslate, p.sandstone, p.redSandstone, p.obsidian, p.magma, p.mossyCobble,
+                        p.ice, p.packedIce, p.blueIce}) p.barrenTreeBase.add(block);
 
     for (auto name :
          {"minecraft:grass_block",
@@ -324,6 +344,9 @@ struct ColumnInfo {
     bool             liquid = false;
     bool             blocked = false;
     bool             shaded = false;
+    bool             water = false;
+    LakeColumn       lake{};
+    ProvinceClimate  climate{};
     std::string_view biome;
     uint64_t         biomeHash = 0;
     LandformSurfaceProbe probe{};
@@ -367,6 +390,23 @@ public:
         }
     }
 
+    void prepareTreeSites() { scanColumns(); }
+
+    bool allowsTreeAt(::BlockPos const& foot) {
+        int const x = foot.x - mMinX, z = foot.z - mMinZ;
+        auto& c = mCols[idx(x, z)];
+        if (!c.valid || c.liquid || std::abs(foot.y - 1 - c.y) > 1) return true;
+        if (c.lake.interior && c.lake.bedY < c.lake.level && c.y < c.lake.level) return false;
+        if (!isHighlandBiome(c.biome) && c.y >= rockLineAt(x, z)) return false;
+        auto const& ground = blockAt(x, c.y, z);
+        mProjectedSurface = &ground;
+        decorateColumn(x, z);
+        auto const* surface = mProjectedSurface;
+        mProjectedSurface = nullptr;
+        if (surface == &ground) return !mPal.barrenTreeBase.contains(*surface);
+        return mPal.plantSoil.contains(*surface);
+    }
+
 private:
     ::LevelChunk&  mChunk;
     ::BlockSource& mRegion;
@@ -382,6 +422,7 @@ private:
 
     std::array<ColumnInfo, 18 * 18> mCols{};
     std::array<LandformSurfaceProbe, 25> mProbeGrid{};
+    ::Block const* mProjectedSurface = nullptr;
 
     [[nodiscard]] static int idx(int x, int z) { return (x + 1) * 18 + z + 1; }
 
@@ -394,6 +435,10 @@ private:
     [[nodiscard]] ::Block const& blockAt(int x, int y, int z) const { return mRegion.getBlock(pos(x, y, z)); }
 
     void set(int x, int y, int z, ::Block const& block) {
+        if (mProjectedSurface) {
+            if (y == col(x, z).y) mProjectedSurface = &block;
+            return;
+        }
         mRegion.setBlockAndRetainCompatibleBlockActor(pos(x, y, z), block, 3);
     }
 
@@ -408,6 +453,8 @@ private:
     // 从高度图顶部向下扫描，跳过树冠、树干和小型植物，找到真正的自然地面；
     // 碰到建筑等未知实心方块则判为不可装饰，避免改动结构。
     void scanGround(int x, int z, ColumnInfo& c) {
+        if (mConfig.overworld.enabled)
+            c.lake = lakeAt(mMinX + x, mMinZ + z, mSeed, mConfig.decoration.tarnChance, mNoises);
         int const top = mRegion.getHeightmapPos(pos(x, mMinY, z)).y - 1;
         c.canopy = top;
         c.y = top;
@@ -416,6 +463,7 @@ private:
             auto const& name = block.getTypeName();
             if (name.find("leaves") != std::string_view::npos) c.shaded = true;
             if (isLiquid(name)) {
+                c.water = name == "minecraft:water" || name == "minecraft:flowing_water";
                 c.liquid = true;
                 break;
             }
@@ -431,7 +479,13 @@ private:
     }
 
     void scanColumns() {
-        if (mNoises && mConfig.overworld.enabled && mConfig.landforms.enabled) {
+        std::array<ProvinceClimate, 25> climates{};
+        if (mNoises) {
+            for (int i = 0; i < 5; ++i)
+                for (int j = 0; j < 5; ++j)
+                    climates[i * 5 + j] = sampleProvinceClimate(*mNoises, mSeed, mMinX + 4 * i, mMinZ + 4 * j);
+        }
+        if (mNoises && mConfig.overworld.enabled && (mConfig.landforms.enabled || mConfig.coast.enabled)) {
             for (int i = 0; i < 5; ++i) {
                 for (int j = 0; j < 5; ++j) {
                     float const offset = mNoises->computeNoiseValues({mChunkX * 4 + i, mChunkZ * 4 + j}).offset;
@@ -451,9 +505,17 @@ private:
                 for (int i = 0; i < 2; ++i) {
                     for (int j = 0; j < 2; ++j) {
                         float const w = (i ? fx : 1.0f - fx) * (j ? fz : 1.0f - fz);
-                        auto const& p = mProbeGrid[(x / 4 + i) * 5 + z / 4 + j];
+                        auto const index = (x / 4 + i) * 5 + z / 4 + j;
+                        auto const& p = mProbeGrid[index];
+                        c.climate.cold += w * climates[index].cold;
+                        c.climate.hotDry += w * climates[index].hotDry;
+                        c.climate.wet += w * climates[index].wet;
+                        c.probe.duneCoast += w * p.duneCoast;
+                        c.probe.shorePlatform += w * p.shorePlatform;
+                        c.probe.deposits.add(p.deposits, w);
                         for (size_t k = 0; k < kLandformCount; ++k) c.probe.weights[k] += w * p.weights[k];
                         c.probe.nonVanilla += w * p.nonVanilla;
+                        c.probe.cove += w * p.cove;
                         c.probe.volcanic += w * p.volcanic;
                         c.probe.crater += w * p.crater;
                         c.probe.glacier += w * p.glacier;
@@ -484,6 +546,7 @@ private:
 
     // 移除地面上方的小型植物（含双格高植物），避免地面换材质后植物悬空或掉落。
     void clearCover(int x, int y, int z) {
+        if (mProjectedSurface) return;
         for (int yy = y + 2; yy > y; --yy) {
             auto const& block = blockAt(x, yy, z);
             if (block.isAir() || isLiquid(block.getTypeName()) || isTreePart(block.getTypeName())
@@ -515,8 +578,37 @@ private:
         }
     }
 
-    [[nodiscard]] float snowLineAt(int x, int z) const {
-        return static_cast<float>(mConfig.decoration.snowLineY) + 16.0f * noiseAt(x, z, 70.0, 0xDEC0002ull);
+    // 用很宽的南北气候带模拟纬度；中线附近两侧的日照差逐渐消失。
+    float exposureAt(int x, int z) const {
+        float const latitude = static_cast<float>(std::sin((mMinZ + z) / 14000.0));
+        float const southSlope = static_cast<float>(col(x, z - 1).y - col(x, z + 1).y);
+        return latitude * southSlope / (1.0f + std::abs(southSlope)) - 0.4f * std::abs(latitude);
+    }
+
+    float snowLineAt(int x, int z) const {
+        auto const& climate = col(x, z).climate;
+        return mConfig.decoration.snowLineY + 22.0f * climate.hotDry - 28.0f * climate.cold - 7.0f * climate.wet
+             + 16.0f * exposureAt(x, z) + 10.0f * noiseAt(x, z, 70.0, 0xDEC0002ull);
+    }
+
+    float rockLineAt(int x, int z) const {
+        auto const& climate = col(x, z).climate;
+        float const rock = mConfig.decoration.rockLineY - 19.0f * climate.cold + 13.0f * climate.wet
+                         + 7.0f * climate.hotDry + 10.0f * exposureAt(x, z) + 9.0f * noiseAt(x, z, 75.0, 0xDEC0006ull);
+        return std::min(rock, snowLineAt(x, z) - 4.0f);
+    }
+
+    bool watersideAt(int x, int z) const {
+        int const y = col(x, z).y;
+        for (int dx = -1; dx <= 1; ++dx) {
+            for (int dz = -1; dz <= 1; ++dz) {
+                auto const& n = col(x + dx, z + dz);
+                if (n.water && std::abs(n.y - y) <= 3) return true;
+                if (n.lake.interior && n.lake.bedY < n.lake.level && n.y < n.lake.level
+                    && std::abs(n.lake.level - y) <= 3) return true;
+            }
+        }
+        return false;
     }
 
     [[nodiscard]] static bool isSteepProvince(LandformSurfaceProbe const& probe) {
@@ -578,11 +670,61 @@ private:
         auto const& probe    = c.probe;
         bool const  highland = isHighlandBiome(c.biome);
         bool const  dry      = isDryBiome(c.biome);
+        auto const& sediment = probe.deposits;
+        float const patch = noiseAt(x, z, 22.0, 0xD304u);
+        if (sediment.spring > 0.22f || sediment.braid > 0.36f) {
+            bool const spring = sediment.spring > 0.22f;
+            bool const wet = spring ? sediment.spring > 0.67f : sediment.braid > 0.51f;
+            if (wet && mPal.water && minNeighbor >= y && !nearBlockedColumn(x, z)
+                && mPal.ground.contains(blockAt(x, y - 1, z)) && !c.shaded) {
+                clearCover(x, y, z);
+                set(x, y, z, *mPal.water);
+                if (!mProjectedSurface) mCols[idx(x, z)].liquid = true;
+            } else {
+                auto const* material = spring ? (patch > 0.02f ? mPal.calcite : mPal.mud) : mPal.gravel;
+                paint(x, y, z, 2, material, {&mPal.soil, &mPal.rock, &mPal.sand});
+                float const joint = noiseAt(x, z, 4.5, 0xD359u);
+                if (spring && !wet && joint > 0.28f && mPal.basalt && slope <= 2 && !nearBlockedColumn(x, z)) {
+                    int const height = 1 + static_cast<int>((joint - 0.28f) * 8);
+                    for (int dy = 1; dy <= height && y + dy < mRegion.getMaxHeight() && blockAt(x, y + dy, z).isAir(); ++dy)
+                        set(x, y + dy, z, *mPal.basalt);
+                }
+            }
+            return;
+        }
+        if (probe.shorePlatform > 0.40f && y < kSeaLevel + 9) {
+            paint(x, y, z, 2, patch > 0.18f ? mPal.gravel : mPal.andesite, {&mPal.soil, &mPal.rock, &mPal.sand});
+            return;
+        }
+        if (probe.duneCoast > 0.25f && y < kSeaLevel + 12 && slope <= 2 && !isSnow) {
+            paint(x, y, z, 2, mPal.duneSand, {&mPal.soil, &mPal.rock, &mPal.sand});
+            return;
+        }
 
+        if (probe.cove > 0.4f && y >= kSeaLevel - 1 && y <= kSeaLevel + 4 && slope <= 2 && !isSnow) {
+            auto const* sediment = noiseAt(x, z, 32.0, 0xDEC1020u) > 0.12f ? mPal.gravel : mPal.duneSand;
+            paint(x, y, z, 2, sediment, {&mPal.soil, &mPal.rock, &mPal.sand});
+            return;
+        }
         if (probe.glacier > 0.32f && y >= snowLineAt(x, z) && mPal.packedIce) {
             bool const core = probe.glacier > 0.65f && noiseAt(x, z, 21.0, 0xDEC1010u) > -0.1f;
             paint(x, y, z, core ? 3 : 2, core && mPal.blueIce ? mPal.blueIce : mPal.packedIce,
                   {&mPal.soil, &mPal.rock, &mPal.sand, &mPal.frozen});
+            return;
+        }
+        if (slope <= 2 && !isSnow && (watersideAt(x, z) || (c.lake.bank > 0.35f && std::abs(y - c.lake.level) <= 3))) {
+            auto const* bed = slope >= 2 ? (patch > 0.12f ? mPal.cobble : mPal.gravel)
+                            : (patch > 0.16f ? mPal.clay : (c.climate.wet > 0.55f ? mPal.mud : mPal.duneSand));
+            paint(x, y, z, 2, bed, {&mPal.soil, &mPal.rock, &mPal.sand});
+            return;
+        }
+        if (sediment.playa > 0.32f || sediment.wash > 0.30f) {
+            auto const* bed = sediment.wash > 0.30f ? mPal.gravel : (patch < -0.10f ? mPal.clay : mPal.saltCrust);
+            paint(x, y, z, 2, bed, {&mPal.soil, &mPal.rock, &mPal.sand});
+            return;
+        }
+        if (sediment.fan > 0.34f && slope <= 2 && patch > -0.12f) {
+            paint(x, y, z, 2, patch > 0.18f ? mPal.gravel : mPal.coarseDirt, {&mPal.soil, &mPal.rock, &mPal.sand});
             return;
         }
         if (dcfg.strataBands && probe.badlands > 0.45f && !mPal.strataDry.empty()) {
@@ -604,6 +746,15 @@ private:
                 return;
             }
             float const n = noiseAt(x, z, 9.0, 0xDEC0005ull);
+            if (sediment.lavaFlow > 0.34f) {
+                auto const* flow = hashAt(x, y, z, 0xD346u) % 103 == 0 ? mPal.magma : (n > 0.12f ? mPal.obsidian : mPal.basalt);
+                paint(x, y, z, 2, flow, {&mPal.soil, &mPal.rock, &mPal.sand});
+                return;
+            }
+            if (slope <= 1 && probe.volcanic < 0.87f && patch > -0.18f) {
+                paint(x, y, z, 2, patch > 0.03f && mPal.ash ? mPal.ash : mPal.gravel, {&mPal.soil, &mPal.rock, &mPal.sand});
+                return;
+            }
             if (probe.volcanic >= 0.5f || n > 0.0f) {
                 paint(x, y, z, 3, pickFrom(mPal.volcanic, static_cast<uint32_t>((n + 1.0f) * 2.0f)), {&mPal.soil, &mPal.rock, &mPal.sand});
                 return;
@@ -621,8 +772,7 @@ private:
                 }
                 return;
             }
-            float const rockY =
-                static_cast<float>(dcfg.rockLineY) + 12.0f * noiseAt(x, z, 55.0, 0xDEC0006ull);
+            float const rockY = rockLineAt(x, z);
             if (static_cast<float>(y) >= rockY && slope >= 2 && (isSoil || isSand)) {
                 paint(x, y, z, 3, pickFrom(mPal.alpineRock, hashAt(x, y, z, 0xDEC0007ull)), {&mPal.soil, &mPal.sand});
                 return;
@@ -642,7 +792,6 @@ private:
 
         bool const reshaped = probe.nonVanilla > 0.5f;
 
-        float const patch = noiseAt(x, z, 22.0, 0xD304u);
         if (probe.dominant == Landform::Karst && (slope >= 2 || patch > 0.12f)) {
             auto const* block = slope <= 1 ? mPal.moss : (patch > 0.0f ? mPal.calcite : mPal.diorite);
             paint(x, y, z, 2, block, {&mPal.soil, &mPal.rock});
@@ -756,18 +905,28 @@ private:
     void placeGroveTree() {
         if (mConfig.decoration.groveTreeChance <= 0) return;
         uint32_t const h = chunkHash(0x310);
-        // 树冠最远伸出三格；让整棵树在一次区块装饰内完成。
+        tryGroveTree(h, false);
+        for (uint32_t i = 1; i <= 3; ++i) tryGroveTree(noise::rehash(h, 20 + i), true);
+    }
+
+    void tryGroveTree(uint32_t h, bool companion) {
         int const x = 3 + h % 10, z = 3 + noise::rehash(h, 1) % 10;
         auto const& c = col(x, z);
-        if (!c.valid || c.liquid || c.shaded || c.y >= mConfig.decoration.rockLineY
+        float const timber = rockLineAt(x, z);
+        if (!c.valid || c.liquid || c.shaded || c.y >= timber
             || groundSlope(x, z) > 2 || nearBlockedColumn(x, z)
             || !mPal.plantSoil.contains(blockAt(x, c.y, z))) return;
-        bool const conifer = containsAny(c.biome, {"taiga", "grove"}) && !containsAny(c.biome, {"cherry", "mangrove"});
+        bool const exposed = c.y > timber - 15 && (isRockyBiome(c.biome) || isSteepProvince(c.probe));
+        bool const conifer = exposed || (containsAny(c.biome, {"taiga", "grove"}) && !containsAny(c.biome, {"cherry", "mangrove"}));
         bool const woods = conifer || containsAny(c.biome, {"forest", "birch"});
-        if (!woods && !containsAny(c.biome, {"plains", "meadow"})) return;
+        if (!woods && !containsAny(c.biome, {"river", "plains", "meadow"})) return;
         if (!conifer && !allowsGrass(c.biome)) return;
         float const grove = noise::smoothstep(-0.20f, 0.32f, noiseAt(x, z, 84.0, 0xD313u));
-        float const chance = mConfig.decoration.groveTreeChance * grove * (woods ? 1.0f : 0.35f) * (1.0f - c.probe.bare);
+        bool const valley = watersideAt(x, z) || containsAny(c.biome, {"river"}) || c.probe.deposits.fan > 0.26f
+                         || c.probe.talus > 0.20f;
+        if (companion && (!valley || grove < 0.43f)) return;
+        float const chance = mConfig.decoration.groveTreeChance * grove * (valley ? 2.4f : (woods ? 1.0f : 0.35f))
+                           * (1.0f - c.probe.bare);
         if (noise::rehash(h, 2) % 100 >= chance) return;
 
         TreeKind kind = TreeKind::Oak;
@@ -776,10 +935,27 @@ private:
         auto const blocks = kind == TreeKind::Spruce ? mPal.spruce : (kind == TreeKind::Birch ? mPal.birch : mPal.oak);
         if (!blocks.log || !blocks.leaves) return;
         int const baseHeight = kind == TreeKind::Spruce ? 9 : (kind == TreeKind::Birch ? 7 : 6);
-        int const height = baseHeight + noise::rehash(h, 4) % 4;
+        int const height = exposed ? 3 + noise::rehash(h, 4) % 3 : baseHeight + noise::rehash(h, 4) % 4;
         if (c.y + height >= mRegion.getMaxHeight()) return;
         constexpr int directions[][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
-        auto const& dir = directions[noise::rehash(h, 5) % 4];
+        auto const [u, v] = windCoords(x, z);
+        double const windX = windCoords(x + 1, z).first - u, windZ = windCoords(x, z + 1).first - u;
+        size_t const lee = std::abs(windX) > std::abs(windZ) ? (windX > 0 ? 1 : 0) : (windZ > 0 ? 3 : 2);
+        auto const& dir = directions[exposed ? lee : noise::rehash(h, 5) % 4];
+        if (!exposed && noise::rehash(h, 6) % 11 == 0) {
+            int const length = 3 + noise::rehash(h, 7) % 2;
+            auto const log = ::Block::tryGetFromRegistry(::HashedString{blocks.log->getTypeName()},
+                ::Block::BlockStatesType{{"pillar_axis", std::string(dir[0] ? "x" : "z")}});
+            if (!log) return;
+            for (int i = 0; i < length; ++i) {
+                int const px = x + dir[0] * i, pz = z + dir[1] * i;
+                auto const& soil = col(px, pz);
+                if (!soil.valid || soil.y != c.y || !blockAt(px, c.y + 1, pz).isAir()
+                    || !mPal.plantSoil.contains(blockAt(px, c.y, pz))) return;
+            }
+            for (int i = 0; i < length; ++i) set(x + dir[0] * i, c.y + 1, z + dir[1] * i, *log);
+            return;
+        }
 
         struct TreeVoxel { int x, y, z; ::Block const* block; };
         std::vector<TreeVoxel> tree;
@@ -788,10 +964,14 @@ private:
             for (int dx = -radius; dx <= radius; ++dx) {
                 for (int dz = -radius; dz <= radius; ++dz) {
                     auto const* material = treeBlock(kind, blocks, dx, dz, height - dy, dir[0], dir[1]);
+                    int const lean = exposed && dy > height / 2 ? 1 : 0;
+                    if (exposed && dy == height / 2 && dx == dir[0] && dz == dir[1]) material = blocks.log;
+                    if (exposed && material == blocks.leaves && dx * dir[0] + dz * dir[1] < -1) continue;
                     if (!material) continue;
-                    auto const& current = blockAt(x + dx, c.y + dy, z + dz);
+                    int const px = x + dx + lean * dir[0], pz = z + dz + lean * dir[1];
+                    auto const& current = blockAt(px, c.y + dy, pz);
                     if (!current.isAir() && !(dy == 1 && (&current == mPal.shortGrass || &current == mPal.fern))) return;
-                    tree.push_back({x + dx, c.y + dy, z + dz, material});
+                    tree.push_back({px, c.y + dy, pz, material});
                 }
             }
         }
@@ -811,24 +991,64 @@ private:
                          std::abs(y - col(x, z - 1).y), std::abs(y - col(x, z + 1).y)});
     }
 
+    std::pair<double, double> windCoords(int x, int z) const {
+        // 对相位平面做有界域扭曲，远离原点时波长仍然稳定。
+        double const angle = 6.283185307179586 * noise::hashToUnit(static_cast<uint32_t>(noise::deriveSeed(mSeed, 0xD201u)));
+        double const c = std::cos(angle), s = std::sin(angle);
+        auto const [wx, wz] = noise::domainWarp2D(mMinX + x, mMinZ + z, noise::deriveSeed(mSeed, 0xD204u),
+                                                 1.0 / 1450.0, 920.0);
+        return {wx * c + wz * s, wz * c - wx * s};
+    }
+
     void placeDunes() {
-        if (!mPal.duneSand) return;
-        double const angle = 6.283185307179586 * noise::hashToUnit(noise::cellHash2D(0, 0, noise::deriveSeed(mSeed, 0xD201u)));
-        double const windX = std::cos(angle), windZ = std::sin(angle);
+        if (!mPal.duneSand || std::ranges::none_of(mCols, [](auto const& c) {
+            return c.valid && (c.probe.duneCoast > 0.1f || containsAny(c.biome, {"desert", "beach"}));
+        })) return;
+        // 在共享的 4 格网格上查群系边界，保留跨区块的 12 格渐隐距离。
+        constexpr int span = 11;
+        std::array<bool, span * span> sandy{};
+        for (int i = 0; i < span; ++i) {
+            for (int j = 0; j < span; ++j) {
+                int const px = 4 * i - 12, pz = 4 * j - 12;
+                auto const& local = col(std::clamp(px, 0, 15), std::clamp(pz, 0, 15));
+                auto const point = pos(px, local.y, pz);
+                auto biome = local.biome;
+                if ((px < 0 || px >= 16 || pz < 0 || pz >= 16) && mRegion.getChunkAt(point))
+                    biome = mRegion.getBiome(point).mHash->getString();
+                sandy[i * span + j] = containsAny(biome, {"desert", "beach"});
+            }
+        }
         int const ceiling = mRegion.getMaxHeight();
         for (int x = 0; x < 16; ++x) {
             for (int z = 0; z < 16; ++z) {
                 ColumnInfo const& c = col(x, z);
-                if (!c.valid || c.liquid || c.y < kSeaLevel || !containsAny(c.biome, {"desert", "beach"})
+                if (!c.valid || c.liquid || c.y < kSeaLevel
                     || !mPal.sand.contains(blockAt(x, c.y, z)) || nearBlockedColumn(x, z)) continue;
-                // 世界坐标使风向和沙脊跨区块连续，背风坡占一个周期的 22%。
-                double const u = (mMinX + x) * windX + (mMinZ + z) * windZ;
-                double const phase = u / 44.0 + 0.65 * noiseAt(x, z, 92.0, 0xD202u);
+                float edge = 0.0f;
+                if (containsAny(c.biome, {"desert", "beach"})) {
+                    int nearestSq = 144;
+                    for (int i = x / 4; i <= x / 4 + 6; ++i) {
+                        for (int j = z / 4; j <= z / 4 + 6; ++j) {
+                            if (sandy[i * span + j]) continue;
+                            int const dx = 4 * i - 12 - x, dz = 4 * j - 12 - z;
+                            nearestSq = std::min(nearestSq, dx * dx + dz * dz);
+                        }
+                    }
+                    edge = noise::smoothstep(3.0f, 12.0f, std::sqrt(static_cast<float>(nearestSq)));
+                }
+                edge = std::max(edge, noise::smoothstep(0.25f, 0.8f, c.probe.duneCoast));
+                if (edge <= 0.0f) continue;
+                auto const [u, v] = windCoords(x, z);
+                float const crescent = noise::smoothstep(-0.15f, 0.20f, noiseAt(x, z, 370.0, 0xD205u));
+                double const lobe = std::cos(v / 15.0 + 0.7 * std::sin(u / 108.0));
+                double const phase = u / 44.0 + 0.65 * noiseAt(x, z, 92.0, 0xD202u) + crescent * 0.43 * lobe;
                 double const f = phase - std::floor(phase);
                 double const ridge = f < 0.78 ? f / 0.78 : (1.0 - f) / 0.22;
                 int const slope = groundSlope(x, z);
-                int const maxLayers = c.biome.find("beach") != std::string_view::npos ? 4 : 8;
-                int const layers = std::min(maxLayers, 2 + static_cast<int>(std::round(6.0 * ridge))) - 2 * slope;
+                float const maxLayers = c.biome.find("desert") != std::string_view::npos ? 8.0f : 4.0f;
+                float const supply = noise::lerp(1.0f, noise::smoothstep(-0.80f, 0.50f, static_cast<float>(lobe)), crescent);
+                float const heightFade = noise::smoothstep(kSeaLevel, kSeaLevel + 4, static_cast<float>(c.y));
+                int const layers = static_cast<int>(std::round(maxLayers * ridge * edge * supply * heightFade)) - slope;
                 if (layers <= 0 || slope >= 3) continue;
                 if (c.y + layers >= ceiling) continue;
                 int level = 1;
@@ -842,7 +1062,7 @@ private:
     void removeHighTrees(int x, int z) {
         auto const& c = col(x, z);
         if (!c.valid || c.canopy <= c.y || isHighlandBiome(c.biome)) return;
-        if (c.y < mConfig.decoration.rockLineY + 15.0f * noiseAt(x, z, 115.0, 0xD301u)) return;
+        if (c.y < rockLineAt(x, z)) return;
         auto const* air = findAir();
         if (!air) return;
         // 树冠可能落在邻列。自然土面上连续生长的树干也要清理。
@@ -861,7 +1081,7 @@ private:
 
     bool fillLake(int x, int z) {
         if (!mConfig.overworld.enabled || !mPal.water) return false;
-        LakeColumn const lake = lakeAt(mMinX + x, mMinZ + z, mSeed, mConfig.decoration.tarnChance, mNoises);
+        LakeColumn const& lake = col(x, z).lake;
         if (!lake.interior || lake.bedY >= lake.level) return false;
         auto& c = mCols[idx(x, z)];
         if ((!c.valid && !c.liquid) || c.y >= lake.level || nearBlockedColumn(x, z)) return false;
@@ -895,12 +1115,19 @@ private:
         int const j = (cz - mMinZ + 2) / 4;
         auto const& center = mProbeGrid[i * 5 + j];
         bool const talusPile = noise::hashToUnit(noise::rehash(h, 3)) < center.talus;
-        if (!talusPile && ((center.dominant != Landform::Hills && center.moraine < 0.4f)
-            || noiseAt(cx - mMinX, cz - mMinZ, 76.0, 0xD303u) < 0.23f)) return;
+        bool const rocky = center.dominant == Landform::Hills || center.dominant == Landform::Alpine
+                        || center.dominant == Landform::Karst || center.volcanic > 0.35f
+                        || (center.nonVanilla > 0.5f && isDryBiome(c.biome)) || center.moraine > 0.4f;
+        if (!talusPile && (!rocky || noiseAt(cx - mMinX, cz - mMinZ, 76.0, 0xD303u) < 0.23f)) return;
         if (groundSlope(x, z) > 1 || nearBlockedColumn(x, z)) return;
         auto const* stone = !talusPile && (h & 1u) ? mPal.mossyCobble : mPal.cobble;
+        if (center.volcanic > 0.35f) stone = mPal.blackstone;
+        else if (center.dominant == Landform::Alpine) stone = h & 1u ? mPal.andesite : mPal.deepslate;
+        else if (center.dominant == Landform::Karst) stone = h & 1u ? mPal.calcite : mPal.diorite;
+        else if (isDryBiome(c.biome)) stone = h & 1u ? mPal.sandstone : mPal.redSandstone;
         float const peak = talusPile ? 1.0f + size * center.talus : static_cast<float>(size);
-        int const height = static_cast<int>(std::ceil(peak * (1.0f - d * d)));
+        float const facet = static_cast<float>((wx - cx) * ((h & 2u) ? 1 : -1) + (wz - cz) * ((h & 4u) ? 1 : -1));
+        int const height = static_cast<int>(std::ceil(peak * (1.0f - d * d) - std::max(0.0f, facet - 0.35f)));
         if (!stone || c.y + height >= mRegion.getMaxHeight()) return;
         for (int y = c.y + 1; y <= c.y + height && blockAt(x, y, z).isAir(); ++y) set(x, y, z, *stone);
     }
@@ -967,6 +1194,67 @@ private:
     }
 };
 
+// 同一轮原版装饰可以在邻块种树。按树根所属区块缓存地表采样，
+// 生命周期限于本线程的装饰调用，不影响玩家种树或催熟树苗。
+struct TreePlacementArea {
+    ::ChunkViewSource& view;
+    core::GeneratorBinding binding;
+    Config const& config;
+    std::optional<::BlockSource> region;
+    ::LevelChunk* sampledChunk{};
+    std::unique_ptr<ChunkDecorator> sampled;
+
+    bool allows(::IBlockWorldGenAPI const& target, ::BlockPos const& foot) {
+        if (foot.y <= target.getMinHeight()) return false;
+        auto const& base = target.getBlock({foot.x, foot.y - 1, foot.z});
+        if (palette().barrenTreeBase.contains(base)) return false;
+        if (!region) region.emplace(*view.mLevel, *view.mDimension, view, false, true, false, false);
+        auto* chunk = region->getChunkAt(foot);
+        if (!chunk) return true;
+        if (sampledChunk != chunk) {
+            sampledChunk = chunk;
+            sampled = std::make_unique<ChunkDecorator>(*chunk, *region, binding.seed, binding.noises, config);
+            sampled->prepareTreeSites();
+        }
+        return sampled->allowsTreeAt(foot);
+    }
+};
+
+thread_local TreePlacementArea* treePlacementArea = nullptr;
+
+LL_TYPE_INSTANCE_HOOK(
+    TreeDecorationScopeHook, ::ll::memory::HookPriority::Normal, ::OverworldGenerator,
+    &OverworldGenerator::$decorationPostProcessChunk, bool, ::ChunkViewSource& view
+) {
+    auto const config = ConfigManager::getInstance().snapshot();
+    auto const binding = core::WorldContext::getInstance().find(this);
+    if (!config->enabled || !config->decoration.enabled || !binding || !binding->noises) return origin(view);
+    TreePlacementArea area{view, *binding, *config};
+    struct RestoreScope {
+        TreePlacementArea* previous;
+        ~RestoreScope() { treePlacementArea = previous; }
+    } restore{std::exchange(treePlacementArea, &area)};
+    return origin(view);
+}
+
+using TreePositionCheck = bool (*)(::IBlockWorldGenAPI const&, ::BlockPos const&, ::TreeHelper::TreeParams const&);
+LL_STATIC_HOOK(
+    NaturalTreePositionHook, ::ll::memory::HookPriority::Normal,
+    static_cast<TreePositionCheck>(&::TreeHelper::isValidTreePosition), bool,
+    ::IBlockWorldGenAPI const& target, ::BlockPos const& pos, ::TreeHelper::TreeParams const& params
+) {
+    return origin(target, pos, params) && (!treePlacementArea || treePlacementArea->allows(target, pos));
+}
+
+LL_STATIC_HOOK(
+    NaturalTreeSpawnHook, ::ll::memory::HookPriority::Normal, &::TreeHelper::prepareSpawn, bool,
+    ::IBlockWorldGenAPI const& target, ::BlockPos const& pos, int height,
+    ::std::vector<::BlockDescriptor> const& growOn, ::std::vector<::BlockDescriptor> const& growThrough
+) {
+    return origin(target, pos, height, growOn, growThrough)
+        && (!treePlacementArea || treePlacementArea->allows(target, pos));
+}
+
 LL_TYPE_INSTANCE_HOOK(
     TerrainDecorationHook,
     ::ll::memory::HookPriority::Normal,
@@ -990,8 +1278,18 @@ LL_TYPE_INSTANCE_HOOK(
 
 } // namespace
 
-void registerTerrainDecorationHook() { TerrainDecorationHook::hook(); }
+void registerTerrainDecorationHook() {
+    NaturalTreePositionHook::hook();
+    NaturalTreeSpawnHook::hook();
+    TreeDecorationScopeHook::hook();
+    TerrainDecorationHook::hook();
+}
 
-void unregisterTerrainDecorationHook() { TerrainDecorationHook::unhook(); }
+void unregisterTerrainDecorationHook() {
+    TerrainDecorationHook::unhook();
+    TreeDecorationScopeHook::unhook();
+    NaturalTreeSpawnHook::unhook();
+    NaturalTreePositionHook::unhook();
+}
 
 } // namespace terra_reshape::worldgen

@@ -24,16 +24,16 @@ namespace {
 [[nodiscard]] constexpr float fade(float t) noexcept { return t * t * t * (t * (t * 6.0f - 15.0f) + 10.0f); }
 
 [[nodiscard]] constexpr float grad2D(uint32_t hash, float x, float z) noexcept {
-    // 8 unit-like diagonal/axis directions
+    constexpr float diagonal = 0.70710678f;
     switch (hash & 7u) {
     case 0:
-        return x + z;
+        return diagonal * (x + z);
     case 1:
-        return -x + z;
+        return diagonal * (-x + z);
     case 2:
-        return x - z;
+        return diagonal * (x - z);
     case 3:
-        return -x - z;
+        return diagonal * (-x - z);
     case 4:
         return x;
     case 5:
@@ -43,6 +43,13 @@ namespace {
     default:
         return -z;
     }
+}
+
+void nextOctave2D(double& x, double& z, float lacunarity) noexcept {
+    constexpr double c = 0.7986355100472928, s = 0.6018150231520483; // 37°
+    double const nextX = lacunarity * (c * x - s * z);
+    z = lacunarity * (s * x + c * z);
+    x = nextX;
 }
 
 [[nodiscard]] constexpr float grad3D(uint32_t hash, float x, float y, float z) noexcept {
@@ -72,7 +79,7 @@ float perlin2D(double x, double z, uint64_t seed) noexcept {
 
     float const nx0 = lerp(n00, n10, u);
     float const nx1 = lerp(n01, n11, u);
-    return std::clamp(lerp(nx0, nx1, v) * 0.9f, -1.0f, 1.0f);
+    return std::clamp(lerp(nx0, nx1, v) * 1.10227f, -1.0f, 1.0f);
 }
 
 float perlin3D(double x, double y, double z, uint64_t seed) noexcept {
@@ -116,11 +123,10 @@ float fbm2D(double x, double z, uint64_t seed, int octaves, float lacunarity, fl
     float  sum       = 0.0f;
     float  amp       = 1.0f;
     float  norm      = 0.0f;
-    double freq      = 1.0;
     for (int i = 0; i < octaves; ++i) {
-        sum  += perlin2D(x * freq, z * freq, deriveSeed(seed, static_cast<uint64_t>(i) + 0x101u)) * amp;
+        sum  += perlin2D(x, z, deriveSeed(seed, static_cast<uint64_t>(i) + 0x101u)) * amp;
         norm += amp;
-        freq *= static_cast<double>(lacunarity);
+        nextOctave2D(x, z, lacunarity);
         amp  *= gain;
     }
     return norm > 0.0f ? (sum / norm) : 0.0f;
@@ -150,14 +156,13 @@ float ridged2D(double x, double z, uint64_t seed, int octaves, float lacunarity,
     float  sum  = 0.0f;
     float  amp  = 1.0f;
     float  norm = 0.0f;
-    double freq = 1.0;
     for (int i = 0; i < octaves; ++i) {
-        float const n = perlin2D(x * freq, z * freq, deriveSeed(seed, static_cast<uint64_t>(i) + 0x307u));
+        float const n = perlin2D(x, z, deriveSeed(seed, static_cast<uint64_t>(i) + 0x307u));
         float       r = 1.0f - std::abs(n);
         r             = r * r;
         sum          += r * amp;
         norm         += amp;
-        freq         *= static_cast<double>(lacunarity);
+        nextOctave2D(x, z, lacunarity);
         amp          *= gain;
     }
     return norm > 0.0f ? clamp01(sum / norm) : 0.0f;

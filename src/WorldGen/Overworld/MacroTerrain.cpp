@@ -14,7 +14,7 @@ constexpr float kBlocksPerOffset = 128.0f;
 [[nodiscard]] constexpr float offsetToY(float offset) noexcept { return (offset + 1.0f) * kBlocksPerOffset; }
 [[nodiscard]] constexpr float yToOffset(float y) noexcept { return y / kBlocksPerOffset - 1.0f; }
 
-// 所有台地区共享同一套绝对高度层级，层厚随高度浮动。
+// 在单个台地的层面坐标内，对相邻层界做连续插值。
 [[nodiscard]] float terraceJitter(float y, float step, uint64_t seed) noexcept {
     auto const boundary = [&](int32_t k) {
         return (static_cast<float>(k) + 0.6f * (noise::hashToUnit(noise::cellHash2D(k, 0, seed)) - 0.5f)) * step;
@@ -59,9 +59,7 @@ LandformSample sampleInlandLandforms(
     return sample;
 }
 
-} // namespace
-
-MacroTerrainEval evaluateOverworldMacro(
+MacroTerrainEval terrainBeforeRivers(
     Config const& config,
     int      worldBlockX,
     int      worldBlockZ,
@@ -98,7 +96,7 @@ MacroTerrainEval evaluateOverworldMacro(
     float       newFactor      = vanillaFactor;
     float       newJag         = vanillaJag;
     float const riverKeep = noises && (inlandMask > 1e-4f || config.coast.enabled)
-        ? riverValleyMask(*noises, worldBlockX, worldBlockZ, vanillaOffset) : 0.0f;
+        ? riverValleyMask(*noises, worldBlockX, worldBlockZ, vanillaOffset, worldSeed) : 0.0f;
 
     if (inlandMask > 1e-4f) {
         auto const [wx, wz] = warpLandformCoords(worldBlockX, worldBlockZ, worldSeed, hScale);
@@ -115,10 +113,11 @@ MacroTerrainEval evaluateOverworldMacro(
         out.cells                      = sample;
 
         // 每个贡献格子按自己的个体特征单独求形状再加权，同类相邻分区也各不相同。
-        float landformDelta = 0.0f;
+        auto const transition = transitionLandform(sample, config.landforms, vanillaOffset);
+        float landformDelta = reliefGate * transition.offsetDelta;
         float featureDelta  = 0.0f;
         float rugged        = 0.0f;
-        float flatten       = 0.0f;
+        float flatten       = reliefGate * transition.flatten;
         float jagSignal     = 0.0f;
         float subCanyon     = 0.0f;
         for (size_t i = 0; i < sample.count; ++i) {
@@ -136,7 +135,11 @@ MacroTerrainEval evaluateOverworldMacro(
             jagSignal       += gate * shape.jagSignal;
             subCanyon       += gate * shape.canyon;
             if (cell.kind == Landform::Karst) {
-                out.sculpt.karstRise = std::max(out.sculpt.karstRise, shape.featureDelta * kBlocksPerOffset);
+                float const rise = shape.featureDelta * kBlocksPerOffset;
+                if (rise > out.sculpt.karstRise) {
+                    out.sculpt.karstRise = rise;
+                    out.sculpt.karstAngle = cell.traits.angle;
+                }
             } else if (cell.kind == Landform::Plateau || cell.kind == Landform::Cuesta) {
                 out.sculpt.strataWall += std::max(shape.rugged, shape.gullyWall);
             } else if (cell.kind == Landform::Rift) {
@@ -157,8 +160,17 @@ MacroTerrainEval evaluateOverworldMacro(
         if (plateauWeight > 0.0f) {
             float const y = offsetToY(preOffset);
             float const step = static_cast<float>(std::clamp(config.landforms.plateauStep, 6, 48));
-            float const terracedY = terraceJitter(y, step, noise::deriveSeed(worldSeed, 0x1A0D22ull));
-            float const terraceDelta = (terracedY - y) / kBlocksPerOffset * plateauWeight * reliefGate;
+            float terraceDelta = 0.0f;
+            for (size_t i = 0; i < sample.count; ++i) {
+                auto const& cell = sample.cells[i];
+                if (cell.kind != Landform::Plateau) continue;
+                auto const& t = cell.traits;
+                float const tilt = static_cast<float>(0.016 * (cell.localX * std::cos(t.angle) + cell.localZ * std::sin(t.angle)));
+                float const localStep = step * (0.80f + 0.4f * noise::hashToUnit(t.variant));
+                float const level = y - tilt;
+                terraceDelta += cell.weight * (terraceJitter(level, localStep, t.seed) - level);
+            }
+            terraceDelta *= reliefGate * (1.0f - riverKeep) / kBlocksPerOffset;
             preOffset += terraceDelta;
             landformDelta += terraceDelta;
         }
@@ -240,17 +252,6 @@ MacroTerrainEval evaluateOverworldMacro(
             newJag *= 1.0f - lake.bank;
         }
     }
-    if (noises && cfg.canyonDepth > 0.0f && vanillaOffset > -0.62f) {
-        float const coastGate = noise::smootherstep(-0.62f, -0.55f, vanillaOffset);
-        auto const river = carveRiverNetwork(*noises, worldBlockX, worldBlockZ, worldSeed, hScale,
-                                             offsetToY(newOffset), coastGate);
-        if (river.influence > 0.0f) {
-            newOffset = yToOffset(river.surfaceY);
-            newJag *= 1.0f - river.influence;
-            newFactor = noise::lerp(newFactor, std::max(newFactor, 640.0f), river.influence);
-            sculptKeep *= 1.0f - river.influence;
-        }
-    }
     out.reshapedOffset = newOffset;
     out.sculpt.karstRise *= sculptKeep;
     out.sculpt.strataWall *= sculptKeep;
@@ -261,22 +262,60 @@ MacroTerrainEval evaluateOverworldMacro(
     return out;
 }
 
+} // namespace
+
+float drainageSurfaceY(Config const& config, OverworldNoises3d const& noises, int x, int z, uint64_t seed) noexcept {
+    float const offset = vanillaOffsetAt(noises, x, z);
+    return offsetToY(terrainBeforeRivers(config, x, z, seed, offset, 0.0f, 0.0f, &noises).reshapedOffset);
+}
+
+MacroTerrainEval evaluateOverworldMacro(
+    std::shared_ptr<Config const> const& config, int x, int z, uint64_t seed,
+    float vanillaOffset, float vanillaFactor, float vanillaJag, OverworldNoises3d const* noises
+) noexcept {
+    auto out = terrainBeforeRivers(*config, x, z, seed, vanillaOffset, vanillaFactor, vanillaJag, noises);
+    if (!noises || !config->enabled || !config->overworld.enabled || config->overworld.canyonDepth <= 0.0f
+        || vanillaOffset <= -0.62f) return out;
+    float const coastGate = noise::smootherstep(-0.62f, -0.55f, vanillaOffset);
+    auto const river = carveRiverNetwork(config, *noises, x, z, seed, offsetToY(out.reshapedOffset), coastGate);
+    if (river.influence > 0.0f) {
+        out.reshapedOffset = yToOffset(river.surfaceY);
+        out.reshapedJag *= 1.0f - river.influence;
+        out.reshapedFactor = noise::lerp(out.reshapedFactor, std::max(out.reshapedFactor, 640.0f), river.influence);
+        out.sculpt.karstRise *= 1.0f - river.influence;
+        out.sculpt.strataWall *= 1.0f - river.influence;
+        out.sculpt.surfErosion *= 1.0f - river.influence;
+        out.sculpt.gorgeWall *= 1.0f - river.influence;
+    }
+    return out;
+}
+
 LandformSurfaceProbe probeLandformSurface(
     Config const& config, int worldBlockX, int worldBlockZ, uint64_t worldSeed, float vanillaOffset, OverworldNoises3d const* noises
 ) noexcept {
     LandformSurfaceProbe probe{};
+    float const hScale = std::max(0.25f, config.overworld.continentScale);
+    if (config.enabled && config.overworld.enabled && config.coast.enabled
+        && vanillaOffset > -0.65f && vanillaOffset < -0.35f) {
+        float const riverKeep = noises ? riverValleyMask(*noises, worldBlockX, worldBlockZ, vanillaOffset, worldSeed) : 0.0f;
+        auto const shore = evaluateCoast(worldBlockX, worldBlockZ, worldSeed, vanillaOffset, config.coast, config.ocean,
+                                         hScale, noises, riverKeep);
+        probe.cove = shore.cove;
+        probe.duneCoast = shore.dunes;
+        probe.shorePlatform = shore.platform;
+    }
     auto const masks = inlandMasks(vanillaOffset, config.overworld);
     if (!config.enabled || !config.overworld.enabled || !config.landforms.enabled
         || masks.inland <= 1e-4f) {
         probe.weights[static_cast<size_t>(Landform::Vanilla)] = 1.0f;
         return probe;
     }
-    float const          hScale = std::max(0.25f, config.overworld.continentScale);
     auto const sample = sampleInlandLandforms(worldBlockX, worldBlockZ, worldSeed, vanillaOffset, config.landforms, hScale, noises);
     probe.dominant              = dominantLandform(sample.weights);
     probe.weights               = sample.weights;
     probe.nonVanilla            = 1.0f - sample.weights[static_cast<size_t>(Landform::Vanilla)];
     auto const [wx, wz] = warpLandformCoords(worldBlockX, worldBlockZ, worldSeed, hScale);
+    probe.deposits.add(transitionLandform(sample, config.landforms, vanillaOffset).deposits, masks.inland * masks.relief);
     for (size_t i = 0; i < sample.count; ++i) {
         LandformCell const& cell = sample.cells[i];
         if (cell.kind == Landform::Vanilla || cell.weight <= 0.0f) {
@@ -289,6 +328,7 @@ LandformSurfaceProbe probeLandformSurface(
         probe.badlands += shape.badlands;
         probe.moraine += shape.moraine;
         float const gate = masks.inland * (cell.kind == Landform::Hills ? 1.0f : masks.relief);
+        probe.deposits.add(shape.deposits, gate);
         probe.bare += gate * shape.bare;
         probe.scrub += gate * shape.scrub;
         probe.talus += gate * shape.talus;
@@ -378,6 +418,9 @@ bool applyTerrainPreset(Config& config, std::string_view presetName) {
         co.cliffWeight        = 1.0f;
         co.stackWeight        = 0.6f;
         co.fjordWeight        = 0.4f;
+        co.duneWeight         = 0.55f;
+        co.spitWeight         = 0.30f;
+        co.platformWeight     = 0.35f;
         co.cliffHeight        = 0.10f;
         co.stackHeight        = 0.14f;
         co.stackSpacing       = 80;
@@ -435,6 +478,9 @@ bool applyTerrainPreset(Config& config, std::string_view presetName) {
         co.cliffWeight        = 1.5f;
         co.stackWeight        = 1.0f;
         co.fjordWeight        = 0.8f;
+        co.duneWeight         = 0.85f;
+        co.spitWeight         = 0.55f;
+        co.platformWeight     = 0.60f;
         co.cliffHeight        = 0.16f;
         co.stackHeight        = 0.20f;
         co.stackSpacing       = 72;
@@ -492,6 +538,9 @@ bool applyTerrainPreset(Config& config, std::string_view presetName) {
         co.cliffWeight        = 2.0f;
         co.stackWeight        = 1.4f;
         co.fjordWeight        = 1.2f;
+        co.duneWeight         = 1.0f;
+        co.spitWeight         = 0.70f;
+        co.platformWeight     = 0.85f;
         co.cliffHeight        = 0.22f;
         co.stackHeight        = 0.28f;
         co.stackSpacing       = 64;

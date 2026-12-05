@@ -70,8 +70,22 @@ struct LandformSample {
     LandformWeights                            weights{}; // 按种类汇总，供诊断与峡谷等全局量使用
 };
 
+struct SurfaceDeposits {
+    float fan{}, braid{}, playa{}, wash{}, lavaFlow{}, spring{};
+
+    void add(SurfaceDeposits const& s, float w) noexcept {
+        fan += w * s.fan;
+        braid += w * s.braid;
+        playa += w * s.playa;
+        wash += w * s.wash;
+        lavaFlow += w * s.lavaFlow;
+        spring += w * s.spring;
+    }
+};
+
 // 分区及其子区在某点的塑形结果，已计入混合权重和离散要素的出现判定。
 struct LandformShape {
+    SurfaceDeposits deposits{};
     float offsetDelta = 0.0f; // 连续高度增量，offset 单位下 1 格 = 1/128
     float featureDelta = 0.0f; // 离散峰体高度，重叠时取最高值
     float rugged      = 0.0f; // [0, 1]，越高越崎岖（降低 factor）
@@ -123,6 +137,8 @@ void applyTerrainAffinity(LandformSample& sample, float vanillaOffset, LandformC
 ) noexcept;
 
 [[nodiscard]] Landform         dominantLandform(LandformWeights const& weights) noexcept;
+[[nodiscard]] LandformShape transitionLandform(LandformSample const& sample, LandformConfig const& cfg,
+                                               float vanillaOffset) noexcept;
 [[nodiscard]] std::string_view landformName(Landform kind) noexcept;
 
 } // namespace terra_reshape::worldgen

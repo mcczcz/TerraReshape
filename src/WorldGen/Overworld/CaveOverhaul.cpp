@@ -30,6 +30,23 @@ constexpr int kMinY   = -64;
 constexpr int kStepXZ = 4;
 constexpr int kStepY  = 8;
 
+// 密度列从下往上扫描；每组薄软岩之上堆叠一层较厚的硬岩。
+struct RockLayers {
+    int index = 0;
+    float bottom = kMinY, softTop = kMinY, hardTop = kMinY;
+
+    float erosionAt(float y, float hardThickness, uint64_t seed) noexcept {
+        while (y >= hardTop) {
+            uint32_t const layer = noise::cellHash2D(index++, 0, seed);
+            bottom = hardTop;
+            softTop = bottom + noise::lerp(14.0f, 19.0f, noise::hashToUnit(layer));
+            hardTop = softTop + hardThickness * noise::lerp(0.85f, 1.55f, noise::hashToUnit(noise::rehash(layer, 1u)));
+        }
+        // 两侧各用三格过渡，软层中间至少余下八格，夹在采样点之间也能显出凹槽。
+        return noise::smoothstep(0.0f, 3.0f, std::min(y - bottom, softTop - y));
+    }
+};
+
 void sculptSurfaceColumn(
     float* column, int x, int z, int surfaceY, DensitySculptProbe const& probe, LandformConfig const& cfg, uint64_t seed
 ) noexcept {
@@ -39,9 +56,20 @@ void sculptSurfaceColumn(
     float const surf = probe.surfErosion;
     if (tower + strata + gorge + surf <= 0.001f) return;
 
-    // 8 格一个采样点，软硬岩层周期至少覆盖三个点，避免插值抹平凹槽。
-    float const period = std::clamp(cfg.plateauStep * 1.5f, 24.0f, 56.0f);
-    float const phase = strata > 0.0f ? 5.0f * noise::perlin2D(x / 130.0, z / 130.0, seed ^ 0xD301u) : 0.0f;
+    double along = 0.0, across = 0.0;
+    if (tower > 0.0f) {
+        double const c = std::cos(static_cast<double>(probe.karstAngle));
+        double const s = std::sin(static_cast<double>(probe.karstAngle));
+        along = (-x * s + z * c) / 74.0;
+        across = (x * c + z * s) / 20.0;
+    }
+    RockLayers layers;
+    float const hardThickness = std::clamp(cfg.plateauStep * 1.4f, 24.0f, 54.0f);
+    // 大尺度起伏让不同崖壁露出不同层位，小尺度起伏让同一夹层沿崖面缓缓弯折。
+    float const phase = strata > 0.0f
+        ? 48.0f * noise::perlin2D(x / 900.0, z / 900.0, seed ^ 0xD305u)
+          + 5.0f * noise::perlin2D(x / 130.0, z / 130.0, seed ^ 0xD301u)
+        : 0.0f;
     float const neckEdge = 1.0f - noise::smoothstep(0.52f, 0.92f, probe.karstRise / std::max(1.0f, cfg.karstHeight * 128.0f));
     // 最高实心点和上方空气共同决定本列的地表零交叉，均不写入。
     int const reach = std::max(48, static_cast<int>(std::ceil(probe.karstRise)));
@@ -58,14 +86,14 @@ void sculptSurfaceColumn(
         if (tower > 0.0f && depth < probe.karstRise) {
             float const height = 1.0f - depth / probe.karstRise;
             // 横向拉长的噪声零面穿过峰腰，两侧留作桥墩；峰肩只侵蚀外缘。
-            float const vein = noise::perlin3D(x / 74.0, y / 30.0, z / 20.0, seed ^ 0xD302u);
+            float const vein = noise::perlin3D(along, y / 30.0, across, seed ^ 0xD302u);
             float const arch = 1.0f - noise::smoothstep(0.45f, 1.0f, std::hypot((height - 0.49f) / 0.36f, vein / 0.40f));
             float const neck = neckEdge * (1.0f - noise::smoothstep(0.06f, 0.23f, std::abs(height - 0.73f)));
             erosion = tower * std::max(arch, neck);
         }
         if (strata > 0.0f && depth <= 48.0f) {
-            float const layer = std::cos((static_cast<float>(y) + phase) * (6.2831853f / period));
-            erosion = std::max(erosion, strata * noise::smoothstep(-0.15f, 0.72f, layer));
+            float const layer = layers.erosionAt(static_cast<float>(y) + phase, hardThickness, seed ^ 0xD306u);
+            erosion = std::max(erosion, strata * layer);
         }
         if (surf > 0.0f && y >= 60 && y <= 74) {
             float const pocket = noise::perlin3D(x / 34.0, y / 24.0, z / 34.0, seed ^ 0xD303u);

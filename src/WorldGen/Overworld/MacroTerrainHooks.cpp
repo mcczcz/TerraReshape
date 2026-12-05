@@ -106,7 +106,7 @@ RawTerrainInfo* attenuateDetour(
     auto const binding = resolveOverworld(testFixedChunkBlender, chunkBlenderFactory);
 
     MacroTerrainEval const eval = evaluateOverworldMacro(
-        *config,
+        config,
         quartX * 4,
         quartZ * 4,
         binding.seed,
@@ -140,7 +140,7 @@ DensitySculptProbe probeDensitySculpt(
     auto& slot = sculptCacheSlot(config, quartX, quartZ, seed, &noises);
     if (!slot.valid || slot.x != quartX || slot.z != quartZ) {
         auto const raw = noises.computeNoiseValues({quartX, quartZ});
-        auto const eval = evaluateOverworldMacro(*config, quartX * 4, quartZ * 4, seed, raw.offset, raw.factor, raw.jag, &noises);
+        auto const eval = evaluateOverworldMacro(config, quartX * 4, quartZ * 4, seed, raw.offset, raw.factor, raw.jag, &noises);
         slot = {quartX, quartZ, true, eval.sculpt};
     }
     return slot.probe;

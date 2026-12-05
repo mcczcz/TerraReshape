@@ -12,6 +12,7 @@ namespace terra_reshape::worldgen {
 
 struct DensitySculptProbe {
     float karstRise = 0.0f; // 峰体相对基底的抬升量（方块）
+    float karstAngle = 0.0f; // 该峰体所属分区的主走向
     float strataWall = 0.0f;
     float surfErosion = 0.0f;
     float gorgeWall = 0.0f;
@@ -43,6 +44,9 @@ struct MacroTerrainEval {
 
 // 地表装饰与地形塑形使用相同的原版 offset 和地貌亲和度。
 struct LandformSurfaceProbe {
+    SurfaceDeposits deposits{};
+    float duneCoast{}, shorePlatform{};
+    float    cove = 0.0f;
     Landform dominant   = Landform::Vanilla;
     float    nonVanilla = 0.0f;
     float    volcanic   = 0.0f;
@@ -73,7 +77,7 @@ struct MacroTerrainTelemetry {
 
 // Pure deterministic macro-terrain shaping transform for a 2D quart coordinate (block = quart * 4).
 [[nodiscard]] MacroTerrainEval evaluateOverworldMacro(
-    Config const& config,
+    std::shared_ptr<Config const> const& config,
     int      worldBlockX,
     int      worldBlockZ,
     uint64_t worldSeed,

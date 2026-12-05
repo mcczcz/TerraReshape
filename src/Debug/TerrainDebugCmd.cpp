@@ -121,7 +121,7 @@ void registerCommandsNow() {
             }
 
             auto const config = ConfigManager::getInstance().snapshot();
-            auto const eval = worldgen::evaluateOverworldMacro(*config, pos.x, pos.z, seed, vOffset, vFactor, vJag, noises);
+            auto const eval = worldgen::evaluateOverworldMacro(config, pos.x, pos.z, seed, vOffset, vFactor, vJag, noises);
             int const  baseY = worldgen::estimatePreliminarySurfaceY(eval.vanillaOffset, eval.vanillaFactor);
             int const  newY  = worldgen::estimatePreliminarySurfaceY(eval.reshapedOffset, eval.reshapedFactor);
 

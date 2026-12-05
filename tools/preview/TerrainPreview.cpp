@@ -25,13 +25,14 @@ float vanillaOffsetAt(OverworldNoises3d const& input, int x, int z) noexcept {
     return -0.34f + 0.60f * continent + 0.15f * hills;
 }
 
-ProvinceClimate sampleProvinceClimate(OverworldNoises3d const&, uint64_t seed, double x, double z) noexcept {
+ProvinceClimate sampleProvinceClimate(OverworldNoises3d const& input, uint64_t seed, double x, double z) noexcept {
     float const temperature = noise::fbm2D(x / 2400.0, z / 2400.0, noise::deriveSeed(seed, 3), 2);
     float const humidity = noise::fbm2D(x / 1600.0, z / 1600.0, noise::deriveSeed(seed, 4), 2);
     float const wet = noise::smoothstep(-0.12f, 0.32f, humidity);
     return {noise::smoothstep(-0.05f, 0.35f, temperature) * (1.0f - wet),
             1.0f - noise::smoothstep(-0.35f, 0.05f, temperature), wet,
-            noise::smoothstep(-0.12f, 0.32f, noise::perlin2D(x / 2400.0, z / 2400.0, noise::deriveSeed(seed, 5)))};
+            noise::smoothstep(-0.12f, 0.32f, noise::perlin2D(x / 2400.0, z / 2400.0, noise::deriveSeed(seed, 5))),
+            1.0f - noise::smoothstep(-0.56f, -0.49f, vanillaOffsetAt(input, static_cast<int>(x), static_cast<int>(z)))};
 }
 
 } // namespace terra_reshape::worldgen
