@@ -1,0 +1,487 @@
+#include "WorldGen/Overworld/TerrainBiomes.h"
+
+#include "Config/ConfigManager.h"
+#include "Core/Noise/Noise.h"
+#include "WorldGen/Overworld/MacroTerrain.h"
+#include "WorldGen/Overworld/CaveOverhaul.h"
+#include "ll/api/memory/Hook.h"
+#include "mc/world/level/ILevel.h"
+#include "mc/world/level/biome/Biome.h"
+#include "mc/world/level/biome/BiomeHashType.h"
+#include "mc/world/level/biome/GetBiomeOptions.h"
+#include "mc/world/level/biome/TargetPoint.h"
+#include "mc/world/level/biome/registry/BiomeRegistry.h"
+#include "mc/world/level/biome/source/BiomeArea.h"
+#include "mc/world/level/biome/source/BiomeSource.h"
+#include "mc/world/level/chunk/LevelChunk.h"
+#include "mc/world/level/dimension/Dimension.h"
+#include "mc/world/level/levelgen/structure/BoundingBox.h"
+#include "mc/world/level/levelgen/v1/OverworldGeneratorMultinoise.h"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cmath>
+#include <cstring>
+#include <mutex>
+#include <unordered_map>
+
+namespace terra_reshape::worldgen {
+namespace {
+
+using Entry = ChunkLocalNoiseCache::CacheEntry;
+using Volume = ChunkVolume::VolumeOf<Biome>;
+using Snapshot = std::shared_ptr<Config const>;
+
+enum class Kind {
+    Meadow, Grove, Pine, Stony, Jagged, Frozen, SnowSlope, Mesa, Eroded, Wooded, SnowTaiga, IceRiver,
+    Shore, Bamboo, Jungle, Lush, Dripstone, Swamp, Mangrove, Gravel, Original
+};
+constexpr std::array names{
+    "meadow", "grove", "mega_taiga", "stony_peaks", "jagged_peaks", "frozen_peaks", "snowy_slopes",
+    "mesa", "mesa_bryce", "mesa_plateau_stone", "cold_taiga", "frozen_river", "stone_beach",
+    "bamboo_jungle", "jungle", "lush_caves", "dripstone_caves", "swampland", "mangrove_swamp", "extreme_hills_mutated"
+};
+static_assert(names.size() == static_cast<size_t>(Kind::Original));
+
+struct World {
+    OverworldGeneratorMultinoise& owner;
+    OverworldNoises3d const& noises;
+    uint64_t seed;
+    short minY, maxY;
+    float windX, windZ;
+};
+
+class TerrainSource;
+std::mutex gMutex;
+std::unordered_map<ChunkBlenderFactory const*, TerrainSource*> gSources;
+std::atomic_bool gEnabled{};
+
+void adjustClimate(Entry& entry, BiomeTerrain const& t) {
+    float const rise = std::clamp(t.uplift / 100.0f, -1.0f, 1.0f);
+    float const ice = std::clamp(std::max(t.glacier, t.fjord), 0.0f, 1.0f);
+    float const ridge = std::max(rise, 0.0f);
+    if (rise == 0 && ice == 0) return;
+    entry.temperature = std::clamp(entry.temperature - 0.48f * ridge - 0.26f * ice, -1.0f, 1.0f);
+    entry.erosion = std::clamp(entry.erosion - 0.60f * rise, -1.0f, 1.0f);
+    // 原版两侧的脊线位于 weirdness 的正负 2/3 附近。
+    float const target = rise > 0 ? std::copysign(2.0f / 3.0f, entry.weirdness) : 0.0f;
+    entry.weirdness = noise::lerp(entry.weirdness, target, std::abs(rise) * 0.8f);
+}
+
+struct Column {
+    BiomeTerrain terrain;
+    Entry climate;
+    int x, z, height;
+    float slope, downwind;
+    float caveRegion;
+    KarstArchColumn arch;
+    std::optional<BreachSite> breach;
+};
+
+Column columnAt(World const& world, Snapshot const& cfg, int qx, int qz, Entry const* cached = nullptr) {
+    auto terrainAt = [&](int x, int z) { return probeBiomeTerrain(cfg, x, z, world.seed, world.noises); };
+    auto t = terrainAt(qx, qz);
+    auto entry = cached ? *cached : world.noises.computeNoiseValues({qx, qz});
+    if (!cached) {
+        entry.offset = t.offset;
+        entry.factor = t.factor;
+        adjustClimate(entry, t);
+    }
+    float dx = 0, dz = 0;
+    if (t.mountain > 0.2f || t.fjord > 0.2f || t.glacier > 0.2f) {
+        dx = 16.0f * (terrainAt(qx + 1, qz).offset - terrainAt(qx - 1, qz).offset);
+        dz = 16.0f * (terrainAt(qx, qz + 1).offset - terrainAt(qx, qz - 1).offset);
+    }
+    int const x = qx * 4, z = qz * 4;
+    float caveRegion = 0;
+    KarstArchColumn arch{};
+    if (t.karst > 0.32f && entry.humidity > 0) {
+        auto sculpt = probeDensitySculpt(cfg, qx, qz, world.seed, world.noises);
+        arch = KarstArchColumn::sample(x, z, sculpt, cfg->landforms.karstHeight);
+        if (cfg->caves.enabled)
+            caveRegion = noise::fbm2D(x / 320.0, z / 320.0, noise::deriveSeed(world.seed, 0xCAFE102ull), 3);
+    }
+    int const height = estimatePreliminarySurfaceY(entry.offset, entry.factor, world.minY, world.maxY);
+    return {t, entry, x, z, height, std::hypot(dx, dz), dx * world.windX + dz * world.windZ, caveRegion, arch,
+            BreachSite::sample(cfg, x, z, world.seed, world.noises)};
+}
+
+Kind classify(Column const& c, int y, Config const& cfg, uint64_t seed) {
+    auto const& t = c.terrain;
+    float const temp = c.climate.temperature, wet = c.climate.humidity;
+    int const depth = c.height - y;
+    if (c.breach && y < c.breach->rimY - 10 && c.breach->opening(c.x, y, c.z) > 0.5f) return Kind::Lush;
+    if (y >= 64 && depth >= 8 && c.arch.erosionAt(y, static_cast<float>(depth), seed) > 0.5f)
+        return wet > 0.25f ? Kind::Lush : Kind::Dripstone;
+    if (depth > 24) {
+        if (t.karst > 0.32f && wet > 0 && c.caveRegion > -0.10f && cfg.caves.enabled
+            && cfg.caves.cavernStrength > 0 && y > std::clamp(cfg.caves.bedrockFloorY, -60, 0)
+            && y < std::min(c.height - std::clamp(cfg.caves.surfaceShellBlocks, 4, 64), 52)
+            && noise::fbm3D(c.x / 96.0, y / 44.0, c.z / 96.0, noise::deriveSeed(seed, 0xCAFE101ull), 3) > 0.18f) {
+            return wet > 0.25f ? Kind::Lush : Kind::Dripstone;
+        }
+        return Kind::Original;
+    }
+    if (std::max(t.volcanic, t.crater) > 0.30f) return t.crater > 0.25f || t.volcanic > 0.58f ? Kind::Stony : Kind::Gravel;
+    if (t.badlands > 0.25f || (t.plateau > 0.42f && temp > 0.22f && wet < -0.16f)) {
+        if (t.gully > 0.20f) return Kind::Eroded;
+        return c.height >= 96 && wet > -0.32f ? Kind::Wooded : Kind::Mesa;
+    }
+    if (t.glacier > 0.24f || t.fjord > 0.40f) {
+        if (c.height <= 64 && (t.river > 0.22f || t.fjordCut > 5 || t.glacier > 0.24f) && temp < 0.05f) return Kind::IceRiver;
+        if (c.height >= 50 && c.height <= 78 && c.slope > 0.25f) return Kind::Shore;
+        if (c.height >= 62) return Kind::SnowTaiga;
+    }
+    if (t.karst > 0.35f && wet > 0.12f && temp > 0 && c.height < 116 && t.uplift < 25) {
+        return wet > 0.42f ? Kind::Bamboo : Kind::Jungle;
+    }
+    if (t.basin > 0.36f && t.playa < 0.18f && wet > 0.10f && c.height <= std::max(72.0f, t.waterY + 4)
+        && (c.height >= 55 || t.waterY > 0)) {
+        return temp > 0.32f && (c.height <= 65 || t.river > 0.20f || t.waterY > 0) ? Kind::Mangrove : Kind::Swamp;
+    }
+    if (t.mountain < 0.25f || t.uplift < 8) return Kind::Original;
+    int const altitude = std::min(y, c.height);
+    if (altitude >= 136 && c.slope < 0.85f && c.downwind < -0.02f && temp < 0.12f) return Kind::SnowSlope;
+    if (altitude >= 164 || (altitude >= 140 && c.slope > 0.85f)) {
+        if (temp < -0.35f) return Kind::Frozen;
+        return c.slope > 0.70f ? Kind::Jagged : Kind::Stony;
+    }
+    if (altitude >= 108) return temp < -0.08f ? Kind::Grove : Kind::Pine;
+    return altitude >= 80 ? Kind::Meadow : Kind::Original;
+}
+
+// 仅在原版的无缓存群系查询中替换 TargetPoint。地貌评估内部的 noises.sample 始终读取原始气候。
+struct Query {
+    World const& world;
+    Snapshot config;
+    bool blend;
+    std::optional<Column> last;
+    std::optional<ChunkPos> blendChunk;
+    bool blending{};
+
+    bool keepBlended(int x, int z) {
+        if (!blend) return false;
+        ChunkPos cp{x >> 4, z >> 4};
+        if (blendChunk != cp) {
+            blendChunk = cp;
+            blending = world.owner.chunkPosNeedsBlending(cp);
+        }
+        return blending;
+    }
+
+    Column const& column(int x, int z) {
+        if (!last || (last->x >> 2) != (x >> 2) || (last->z >> 2) != (z >> 2))
+            last = columnAt(world, config, x >> 2, z >> 2);
+        return *last;
+    }
+};
+thread_local Query* gQuery = nullptr;
+
+struct QueryScope {
+    Query* previous;
+    explicit QueryScope(Query* query) : previous(std::exchange(gQuery, query)) {}
+    ~QueryScope() { gQuery = previous; }
+};
+
+// MS x64：104 字节的 TargetPoint 使用隐藏返回指针。后七项是搜索树实际读取的 TargetSpace。
+struct ClimatePoint {
+    std::array<int64_t, 6> values;
+    std::array<int64_t, 7> space;
+};
+static_assert(sizeof(ClimatePoint) == sizeof(TargetPoint) && offsetof(ClimatePoint, space) == offsetof(TargetPoint, mTargetSpace));
+LL_TYPE_INSTANCE_HOOK(ClimateSampleHook, ll::memory::HookPriority::Normal, OverworldNoises3d,
+                      reinterpret_cast<uintptr_t>(ll::memory::toFuncPtr(&OverworldNoises3d::sample)), ClimatePoint, BlockPos pos) {
+    auto* query = gQuery;
+    if (!query || this != &query->world.noises) return origin(pos);
+    QueryScope raw(nullptr);
+    if (query->keepBlended(pos.x, pos.z)) return origin(pos);
+    auto const& e = query->column(pos.x, pos.z).climate;
+    auto quantize = [](float v) { return static_cast<int64_t>(static_cast<double>(v) * 10000.0); };
+    ClimatePoint point{{quantize(e.temperature), quantize(e.humidity), quantize(e.continentalness),
+                        quantize(e.erosion), quantize(1.0f - pos.y / 128.0f + e.offset), quantize(e.weirdness)}, {}};
+    std::copy(point.values.begin(), point.values.end(), point.space.begin());
+    return point;
+}
+
+class TerrainSource final : public BiomeSource {
+public:
+    std::unique_ptr<BiomeSource> inner;
+    World world;
+    ChunkBlenderFactory const* factory;
+
+    TerrainSource(std::unique_ptr<BiomeSource> source, World w, BiomeRegistry const& registry, ChunkBlenderFactory const* f)
+    : inner(std::move(source)), world(w), factory(f) {
+        installMembershipSlots();
+        for (size_t i = 0; i < names.size(); ++i)
+            palette[i] = registry.lookupByName(std::string("minecraft:") + names[i]);
+        std::lock_guard lock(gMutex);
+        gSources.emplace(factory, this);
+    }
+    ~TerrainSource() override {
+        std::lock_guard lock(gMutex);
+        gSources.erase(factory);
+    }
+
+    Snapshot activeConfig() const {
+        if (!gEnabled.load(std::memory_order_acquire)) return {};
+        auto cfg = ConfigManager::getInstance().snapshot();
+        return cfg->enabled && cfg->overworld.enabled ? cfg : nullptr;
+    }
+
+    Volume getBiomeVolumeToFill(short height, BlockPos min, uint seed, ChunkLocalNoiseCache const* cache) const override {
+        if (!cache) {
+            auto local = world.owner.createNoiseCache(ChunkPos(min));
+            return getBiomeVolumeToFill(height, min, seed, &local);
+        }
+        auto volume = inner->getBiomeVolumeToFill(height, min, seed, cache);
+        auto cfg = activeConfig();
+        if (cfg && !volume.mSubChunkVectors.empty() && !world.owner.chunkPosNeedsBlending(ChunkPos(min)))
+            overlay(cfg, min, static_cast<int>(volume.mSubChunkVectors.size()) * 16, *cache, [&](int x, int y, int z, Biome const* b) {
+                volume.mSubChunkVectors[y >> 4][(x << 8) | (z << 4) | (y & 15)] = b;
+            });
+        return volume;
+    }
+
+    void fillBiomes(LevelChunk& chunk, ChunkLocalNoiseCache const* cache) const override {
+        if (!cache) {
+            auto local = world.owner.createNoiseCache(chunk.mPosition.get());
+            return fillBiomes(chunk, &local);
+        }
+        auto cfg = activeConfig();
+        if (!cfg || !chunk.mUse3DBiomeMaps || world.owner.chunkPosNeedsBlending(chunk.mPosition.get()))
+            return inner->fillBiomes(chunk, cache);
+        auto const min = chunk.mMin.get();
+        auto const count = chunk.mDimension.getHeightInSubchunks();
+        auto const height = static_cast<short>(count * 16);
+        // 替换规则源没有 volume 接口，必须先执行其原始 fill 以保留资源包的替换结果。
+        if (inner->getType() == BiomeSourceType::ReplacememtBiomeSource) {
+            inner->fillBiomes(chunk, cache);
+            overlay(cfg, min, height, *cache, [&](int x, int y, int z, Biome const* b) {
+                chunk._setBiome(*b, {static_cast<uchar>(x), ChunkLocalHeight{static_cast<short>(y)}, static_cast<uchar>(z)}, false);
+            });
+            return;
+        }
+        // 无命中时走原版压缩填充，避免为每个普通区块展开 16×16×height 个指针。
+        std::optional<Volume> volume;
+        overlay(cfg, min, height, *cache, [&](int x, int y, int z, Biome const* b) {
+            if (!volume) volume.emplace(inner->getBiomeVolumeToFill(height, min, chunk.mLevel.getSeed(), cache));
+            volume->mSubChunkVectors[y >> 4][(x << 8) | (z << 4) | (y & 15)] = b;
+        });
+        if (volume) chunk.mBiomes->setBiomeFromVolume(*volume, count);
+        else inner->fillBiomes(chunk, cache);
+    }
+
+    // 两种主世界源都继承原版 getBiomeAreaToFill 的空结果实现，保留其原生返回 ABI。
+
+    BiomeArea getBiomeArea(BoundingBox const& box, uint scale) const override {
+        return getBiomeArea(box, scale, {box.min, true});
+    }
+
+    BiomeArea getBiomeArea(BoundingBox const& box, uint scale, GetBiomeOptions const& opts) const override {
+        Query q{world, activeConfig(), opts.mUseBlendingAttenuation};
+        if (!q.config) return inner->getBiomeArea(box, scale, opts);
+        auto area = [&] {
+            QueryScope scope(&q);
+            return inner->getBiomeArea(box, scale, opts);
+        }();
+        auto& biomes = area.mBiomes.get();
+        for (size_t index = 0; index < biomes.size(); ++index) {
+            auto const plane = index % area.mStrideX;
+            int x = box.min.x + static_cast<int>(plane / area.mStrideY * scale);
+            int y = box.min.y + static_cast<int>(plane % area.mStrideY * scale);
+            int z = box.min.z + static_cast<int>(index / area.mStrideX * scale);
+            if (q.keepBlended(x, z)) continue;
+            if (auto* b = choose(q.column(x, z), y, *q.config)) biomes[index] = b;
+        }
+        return area;
+    }
+
+    Biome const* _getBiome(GetBiomeOptions const& opts) const override {
+        if (!activeConfig()) return inner->_getBiome(opts);
+        // 原版单点缓存不含配置版本。区域入口走同一个分类树，并按当次快照取值。
+        auto const& p = opts.mBlockPos.get();
+        auto area = getBiomeArea({p, p + BlockPos{1, 1, 1}}, 1, opts);
+        return area.mBiomes->front();
+    }
+
+    bool containsOnly(int x, int y, int z, int r, gsl::span<BiomeIdType const> allowed) const override {
+        if (!activeConfig()) return inner->containsOnly(x, y, z, r, allowed);
+        int const lo = std::max<int>(y - r, world.minY), hi = std::min<int>(y + r, world.maxY);
+        if (lo > hi) return true;
+        for (int bx = x - r; bx <= x + r; bx += 4) {
+            for (int bz = z - r; bz <= z + r; bz += 4) {
+                auto column = sampleColumn(bx, bz, lo, hi);
+                for (auto* b : column.mBiomes.get()) {
+                    if (b && std::find(allowed.begin(), allowed.end(), b->mId.get()) == allowed.end()) return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    bool collectBiomesInColumn(int x, int z, int minY, int maxY, std::vector<BiomeIdType>& out) const override {
+        if (!activeConfig()) return inner->collectBiomesInColumn(x, z, minY, maxY, out);
+        if (minY > maxY) return true;
+        auto column = sampleColumn(x, z, minY, maxY);
+        for (auto* b : column.mBiomes.get()) {
+            if (!b) return false;
+            if (std::find(out.begin(), out.end(), b->mId.get()) == out.end()) out.push_back(b->mId.get());
+        }
+        return true;
+    }
+
+    bool hasBiomeById(BiomeIdType id) const override {
+        return hasNativeId(this, id.mValue);
+    }
+    bool hasBiomeByNameHash(BiomeHashType h) const override {
+        return hasNativeHash(this, h.mValue);
+    }
+    BiomeSourceType const getType() const override { return inner->getType(); }
+
+private:
+    std::array<Biome const*, names.size()> palette{};
+
+    // BDS Win64 的槽 8/9 分别取 DX/RDX 中的值。SDK 的 NewType 有自定义复制构造，
+    // clang-cl 据此生成间接传参。跨 BDS 边界时，入口和转发都要使用标量签名。
+    static constexpr size_t idSlot = 8, hashSlot = 9, biomeSourceSlots = 12;
+    using Slot = ll::memory::FuncPtr;
+    static Slot const* vtable(BiomeSource const* source) {
+        Slot const* table;
+        std::memcpy(&table, static_cast<void const*>(source), sizeof(table));
+        return table;
+    }
+
+    static bool hasNativeId(TerrainSource const* self, uint16_t id) {
+        using HasId = bool (*)(BiomeSource const*, uint16_t);
+        auto* source = self->inner.get();
+        auto original = reinterpret_cast<HasId>(vtable(source)[idSlot]);
+        return original(source, id) || (self->activeConfig() && std::ranges::any_of(self->palette, [id](auto b) {
+            return b && b->mId->mValue == id;
+        }));
+    }
+
+    static bool hasNativeHash(TerrainSource const* self, uint64_t hash) {
+        using HasHash = bool (*)(BiomeSource const*, uint64_t);
+        auto* source = self->inner.get();
+        auto original = reinterpret_cast<HasHash>(vtable(source)[hashSlot]);
+        return original(source, hash) || (self->activeConfig() && std::ranges::any_of(self->palette, [hash](auto b) {
+            return b && b->mHash->getHash() == hash;
+        }));
+    }
+
+    void installMembershipSlots() {
+        // 仅包装器实例使用这张表。连同 MSVC RTTI 前缀一起保留其余槽位和析构入口。
+        static auto const table = [this] {
+            std::array<Slot, 1 + biomeSourceSlots> slots;
+            std::copy_n(vtable(this) - 1, slots.size(), slots.begin());
+            slots[1 + idSlot] = ll::memory::toFuncPtr(&hasNativeId);
+            slots[1 + hashSlot] = ll::memory::toFuncPtr(&hasNativeHash);
+            return slots;
+        }();
+        auto const* addressPoint = table.data() + 1;
+        std::memcpy(static_cast<void*>(this), &addressPoint, sizeof(addressPoint));
+    }
+
+    BiomeArea sampleColumn(int x, int z, int lo, int hi) const {
+        return getBiomeArea({{x, lo, z}, {x + 4, lo + ((hi - lo) / 4 + 1) * 4, z + 4}}, 4);
+    }
+
+    Biome const* choose(Column const& c, int y, Config const& cfg) const {
+        auto kind = classify(c, (y >> 2) * 4, cfg, world.seed);
+        return kind == Kind::Original ? nullptr : palette[static_cast<size_t>(kind)];
+    }
+
+    template <class Write>
+    void overlay(Snapshot const& snapshot, BlockPos min, int height,
+                 ChunkLocalNoiseCache const& cache, Write write) const {
+        auto const first = cache.mFirstQuartPos.get();
+        for (int x = 0; x < 16; x += 4) {
+            for (int z = 0; z < 16; z += 4) {
+                int const qx = (min.x + x) >> 2, qz = (min.z + z) >> 2;
+                auto const& entry = cache.mNoiseCacheEntries.get()[(qx - first.x) * cache.mCellCountXZ + qz - first.z];
+                auto col = columnAt(world, snapshot, qx, qz, &entry);
+                for (int y = 0; y < height; y += 4) {
+                    auto* b = choose(col, min.y + y, *snapshot);
+                    if (!b) continue;
+                    for (int dx = 0; dx < 4; ++dx)
+                        for (int dz = 0; dz < 4; ++dz)
+                            for (int dy = 0; dy < 4; ++dy) write(x + dx, y + dy, z + dz, b);
+                }
+            }
+        }
+    }
+};
+
+using CacheFn = ChunkLocalNoiseCache (*)(ChunkPos, OverworldNoises3d const&, ChunkBlender const*, ChunkBlenderFactory&);
+LL_STATIC_HOOK(ClimateCacheHook, ll::memory::HookPriority::Normal,
+               static_cast<CacheFn>(&OverworldGeneratorMultinoise::createNoiseCache), ChunkLocalNoiseCache,
+               ChunkPos pos, OverworldNoises3d const& noises, ChunkBlender const* fixed, ChunkBlenderFactory& factory) {
+    auto cache = origin(pos, noises, fixed, factory);
+    if (fixed || !gEnabled.load(std::memory_order_acquire)) return cache;
+    auto cfg = ConfigManager::getInstance().snapshot();
+    if (!cfg->enabled || !cfg->overworld.enabled) return cache;
+    auto world = [&]() -> std::optional<World> {
+        std::lock_guard lock(gMutex);
+        auto it = gSources.find(&factory);
+        if (it == gSources.end()) return {};
+        return it->second->world;
+    }();
+    if (!world) return cache;
+    Query q{*world, cfg, true};
+    auto const first = cache.mFirstQuartPos.get();
+    for (int dx = 0; dx < cache.mCellCountXZ; ++dx) {
+        for (int dz = 0; dz < cache.mCellCountXZ; ++dz) {
+            int const x = first.x + dx, z = first.z + dz;
+            if (q.keepBlended(x * 4, z * 4)) continue;
+            auto& e = cache.mNoiseCacheEntries.get()[dx * cache.mCellCountXZ + dz];
+            adjustClimate(e, probeBiomeTerrain(cfg, x, z, world->seed, noises));
+        }
+    }
+    return cache;
+}
+
+} // namespace
+
+std::unique_ptr<BiomeSource> wrapTerrainBiomes(std::unique_ptr<BiomeSource> source, OverworldGeneratorMultinoise& owner,
+    uint64_t seed, OverworldNoises3d const& noises, BiomeRegistry const& registry, DimensionHeightRange const& range) {
+    if (!source || (source->getType() != BiomeSourceType::BiomeSource3d &&
+                    source->getType() != BiomeSourceType::ReplacememtBiomeSource)) return source;
+    float angle = 6.2831853f * noise::hashToUnit(static_cast<uint32_t>(noise::splitMix64(seed)));
+    World world{owner, noises, seed, range.mMin, range.mMax, std::cos(angle), std::sin(angle)};
+    return std::make_unique<TerrainSource>(std::move(source), world, registry, owner.mChunkBlenderFactory.get());
+}
+
+bool enableTerrainBiomes() {
+    if (!isOverworldMacroHookActive()) return false;
+    if (ClimateSampleHook::hook() != 0) return false;
+    if (ClimateCacheHook::hook() != 0) {
+        ClimateSampleHook::unhook();
+        return false;
+    }
+    gEnabled.store(true, std::memory_order_release);
+    return true;
+}
+void disableTerrainBiomes() {
+    if (!gEnabled.exchange(false, std::memory_order_acq_rel)) return;
+    ClimateCacheHook::unhook();
+    ClimateSampleHook::unhook();
+}
+bool restoreTerrainBiomeSources() {
+    // 源可能已随维度销毁。只恢复仍在生成器中、由本模组直接包装的实例。
+    std::vector<std::unique_ptr<BiomeSource>> retired;
+    {
+        std::lock_guard lock(gMutex);
+        for (auto const& [factory, source] : gSources) {
+            if (source->world.owner.mBiomeSource.get() != source) return false;
+        }
+        for (auto const& [factory, source] : gSources) {
+            auto& owner = source->world.owner.mBiomeSource;
+            retired.push_back(std::move(owner));
+            owner = std::move(source->inner);
+        }
+    }
+    return true;
+}
+
+} // namespace terra_reshape::worldgen

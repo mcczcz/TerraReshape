@@ -1,6 +1,8 @@
 {
     "mod.loaded": "模组已加载",
     "mod.enabled": "模组已启用",
+    "biomes.hook_failed": "主世界群系与地貌联动未能启用，请检查地形与气候 Hook。",
+    "biomes.source_in_use": "主世界群系源仍被其他生成器包装器持有，无法安全卸载。",
     "mod.unloaded": "模组已卸载",
     "config.not_found": "配置文件未找到，正在创建新文件: {}",
     "config.load_error": "加载配置文件失败。",

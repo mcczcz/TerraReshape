@@ -61,11 +61,13 @@ struct LandformCell {
     float          weight = 0.0f;
     LandformTraits traits{};
     double         localX = 0.0, localZ = 0.0; // 相对分区中心的塑形坐标
+    bool           onBelt = false; // 带内使用跨区连续的横向相位和纵向坐标
 };
 
 struct LandformSample {
     // 每个分区最多附带一个原版亲和度失配时的伴生地貌。
-    std::array<LandformCell, 2 * kMaxSoftCells> cells{};
+    std::array<LandformCell, 2 * (kMaxSoftCells + 4)> cells{};
+    float foothillFan = 0.0f;
     size_t                                     count = 0;
     LandformWeights                            weights{}; // 按种类汇总，供诊断与峡谷等全局量使用
 };
@@ -95,6 +97,8 @@ struct LandformShape {
     float crater      = 0.0f; // [0, 1]，火口内部程度，1 为火口中心
     float canyon      = 0.0f; // [0, 1]，台地子区的峡谷强度
     float glacier     = 0.0f; // 冰舌覆盖度
+    float crevasse{}, sinkholeFloor{}, tepuiRim{};
+    float foldDip     = 0.0f; // 褶皱岩层随背斜起伏的高度（格）
     float badlands    = 0.0f; // 劣地冲沟子区权重
     float gullyWall   = 0.0f; // 冲沟坡面，供地表密度侵蚀使用
     float moraine     = 0.0f;
@@ -133,7 +137,8 @@ void applyTerrainAffinity(LandformSample& sample, float vanillaOffset, LandformC
     float                 presence,
     uint64_t              worldSeed,
     float                 horizontalScale,
-    LandformConfig const& cfg
+    LandformConfig const& cfg,
+    OverworldNoises3d const* noises = nullptr
 ) noexcept;
 
 [[nodiscard]] Landform         dominantLandform(LandformWeights const& weights) noexcept;

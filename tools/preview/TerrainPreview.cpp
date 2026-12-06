@@ -76,9 +76,10 @@ void savePng(fs::path const& path, int size, std::vector<uint32_t>& pixels) {
     if (image.Save(path.c_str(), &png) != Gdiplus::Ok) throw std::runtime_error("Cannot write PNG");
 }
 
-void render(Config const& config, fs::path const& output, uint64_t seed, int cx, int cz, int size, int step) {
+void render(std::shared_ptr<Config const> const& config, fs::path const& output, uint64_t seed, int cx, int cz, int size, int step) {
     OverworldNoises3d const inputs{seed};
     std::vector<Sample> samples(size * size);
+    int inland = 0, plains = 0;
     for (int row = 0; row < size; ++row) {
         for (int col = 0; col < size; ++col) {
             int const x = cx + (col - size / 2) * step;
@@ -86,7 +87,11 @@ void render(Config const& config, fs::path const& output, uint64_t seed, int cx,
             float const base = worldgen::vanillaOffsetAt(inputs, x, z);
             auto const macro = worldgen::evaluateOverworldMacro(config, x, z, seed, base, 448.0f, 0.0f, &inputs);
             worldgen::LandformSurfaceProbe surface{};
-            if (config.decoration.enabled) surface = worldgen::probeLandformSurface(config, x, z, seed, base, &inputs);
+            if (config->decoration.enabled) surface = worldgen::probeLandformSurface(*config, x, z, seed, base, &inputs);
+            if (macro.reliefGate >= 0.99f) {
+                ++inland;
+                plains += worldgen::dominantLandform(macro.landforms) == worldgen::Landform::Vanilla;
+            }
             samples[row * size + col] = {128.0f * (1.0f + macro.reshapedOffset), surface.bare, surface.scrub, surface.talus};
         }
     }
@@ -110,6 +115,8 @@ void render(Config const& config, fs::path const& output, uint64_t seed, int cx,
     fs::create_directories(output);
     savePng(output / "terrain.png", size, terrain);
     savePng(output / "surface.png", size, cover);
+    if (inland) std::cout << "Vanilla-dominant inland samples: " << plains << "/" << inland
+                          << " (" << 100.0 * plains / inland << "%)\n";
 }
 
 } // namespace
@@ -133,7 +140,8 @@ int wmain(int argc, wchar_t** argv) {
         if (size < 2 || size > 2048 || step < 1 || step > 128
             || cx < -30000000 || cx > 30000000 || cz < -30000000 || cz > 30000000)
             throw std::runtime_error("Preview dimensions or coordinates out of range");
-        render(json.get<Config>(), argv[2], static_cast<uint64_t>(std::stoll(argv[3])), cx, cz, size, step);
+        render(std::make_shared<Config const>(json.get<Config>()), argv[2],
+               static_cast<uint64_t>(std::stoll(argv[3])), cx, cz, size, step);
     } catch (std::exception const& error) {
         std::cerr << error.what() << '\n';
         result = 1;

@@ -40,6 +40,7 @@ struct Node {
     float estuary{};
     Point lo{}, hi{};
     std::array<Point, kSteps + 1> curve{};
+    std::array<double, kSteps + 1> distance{};
 };
 
 // 两级摆动在端点的位置和一阶导数都为零，汇流点由上下游共用。
@@ -57,6 +58,33 @@ struct Drainage {
     uint64_t seed{};
     double spacing{};
     std::array<Node, 32 * 32> nodes{};
+
+    int chunkX{}, chunkZ{};
+    bool candidatesReady{};
+    std::array<Cell, 36> candidates{};
+    int candidateCount{};
+
+    // 同一区块及其边缘反复查询同一批河段。每块只路由一次邻域，干地逐柱查询直接返回。
+    void selectReaches(int x, int z) noexcept {
+        int const cx = x >> 4, cz = z >> 4;
+        if (candidatesReady && cx == chunkX && cz == chunkZ) return;
+        candidatesReady = true;
+        chunkX = cx;
+        chunkZ = cz;
+        candidateCount = 0;
+        double const x0 = cx * 16 / spacing, z0 = cz * 16 / spacing;
+        double const x1 = (cx * 16 + 15) / spacing, z1 = (cz * 16 + 15) / spacing;
+        for (int gz = static_cast<int>(std::floor(z0 - 0.70)) - 1; gz <= static_cast<int>(std::floor(z1 + 0.70)) + 1; ++gz) {
+            for (int gx = static_cast<int>(std::floor(x0 - 0.70)) - 1; gx <= static_cast<int>(std::floor(x1 + 0.70)) + 1; ++gx) {
+                Cell const c{gx, gz};
+                auto& from = route(c);
+                if (from.outlet == c) continue;
+                buildCurve(from, route(from.outlet));
+                if (x1 >= from.lo.x - 0.15 && x0 <= from.hi.x + 0.15 &&
+                    z1 >= from.lo.z - 0.15 && z0 <= from.hi.z + 0.15) candidates[candidateCount++] = c;
+            }
+        }
+    }
 
     float heightAt(double x, double z) const noexcept {
         return drainageSurfaceY(*config, *noises, static_cast<int>(std::round(x * spacing)),
@@ -139,6 +167,8 @@ struct Drainage {
             double const join = (1.0 - t) * noise::smoothstep(0.75f, 1.0f, static_cast<float>(t));
             from.curve[i] = {p.x + join * turn.x, p.z + join * turn.z};
             Point const q = from.curve[i];
+            if (i) from.distance[i] = from.distance[i - 1]
+                + spacing * std::hypot(q.x - from.curve[i - 1].x, q.z - from.curve[i - 1].z);
             from.lo = {std::min(from.lo.x, q.x), std::min(from.lo.z, q.z)};
             from.hi = {std::max(from.hi.x, q.x), std::max(from.hi.z, q.z)};
         }
@@ -159,10 +189,8 @@ struct Drainage {
     }
 };
 
-} // namespace
-
-RiverColumn carveRiverNetwork(std::shared_ptr<Config const> const& config, OverworldNoises3d const& noises,
-                              int x, int z, uint64_t seed, float surfaceY, float coastGate) noexcept {
+RiverColumn sampleNetwork(std::shared_ptr<Config const> const& config, OverworldNoises3d const& noises,
+                          int x, int z, uint64_t seed, float surfaceY, float coastGate, RiverStage* stage) noexcept {
     thread_local Drainage graph;
     double const spacing = 640.0 * std::max(0.25f, config->overworld.continentScale);
     if (graph.noises != &noises || graph.seed != seed || graph.config != config) {
@@ -171,78 +199,111 @@ RiverColumn carveRiverNetwork(std::shared_ptr<Config const> const& config, Overw
         graph.seed = seed;
         graph.spacing = spacing;
         graph.nodes.fill({});
+        graph.candidatesReady = false;
     }
     double const wx = x / spacing, wz = z / spacing;
     RiverColumn result{surfaceY, 0.0f};
     float deposit = 0.0f;
+    float nearest = 0.72f;
     // 纳入邻格外弯与河岸。先按缓存的包围盒筛选，再求距河心最近的位置。
-    constexpr double bankLimit = 0.15;
-    for (int cz = static_cast<int>(std::floor(wz - 0.70)) - 1; cz <= static_cast<int>(std::floor(wz + 0.70)) + 1; ++cz) {
-        for (int cx = static_cast<int>(std::floor(wx - 0.70)) - 1; cx <= static_cast<int>(std::floor(wx + 0.70)) + 1; ++cx) {
-            Cell const c{cx, cz};
-            auto& from = graph.route(c);
-            if (from.outlet == c) continue;
-            auto const& to = graph.route(from.outlet);
-            graph.buildCurve(from, to);
-            if (wx < from.lo.x - bankLimit || wx > from.hi.x + bankLimit ||
-                wz < from.lo.z - bankLimit || wz > from.hi.z + bankLimit) continue;
-            double distSq = bankLimit * bankLimit;
-            float t = 0.0f;
-            float side = 1.0f;
-            for (int i = 0; i < kSteps; ++i) {
-                Point const a = from.curve[i], b = from.curve[i + 1];
-                double const vx = b.x - a.x, vz = b.z - a.z;
-                double const u = std::clamp(((wx - a.x) * vx + (wz - a.z) * vz) / (vx * vx + vz * vz), 0.0, 1.0);
-                double const rx = wx - a.x - u * vx, rz = wz - a.z - u * vz;
-                if (rx * rx + rz * rz < distSq) {
-                    distSq = rx * rx + rz * rz;
-                    t = static_cast<float>((i + u) / kSteps);
-                    side = vx * rz >= vz * rx ? 1.0f : -1.0f;
-                }
+    double const bankLimit = stage ? 0.033 : 0.15; // 湿河槽最大半宽为 0.72 × 0.013 × √12。
+    graph.selectReaches(x, z);
+    for (int index = 0; index < graph.candidateCount; ++index) {
+        Cell const c = graph.candidates[index];
+        auto& from = graph.route(c);
+        auto const& to = graph.route(from.outlet);
+        if (wx < from.lo.x - bankLimit || wx > from.hi.x + bankLimit ||
+            wz < from.lo.z - bankLimit || wz > from.hi.z + bankLimit) continue;
+        double distSq = bankLimit * bankLimit;
+        float t = 0.0f;
+        double along = 0.0;
+        float side = 1.0f;
+        for (int i = 0; i < kSteps; ++i) {
+            Point const a = from.curve[i], b = from.curve[i + 1];
+            double const vx = b.x - a.x, vz = b.z - a.z;
+            double const u = std::clamp(((wx - a.x) * vx + (wz - a.z) * vz) / (vx * vx + vz * vz), 0.0, 1.0);
+            double const rx = wx - a.x - u * vx, rz = wz - a.z - u * vz;
+            if (rx * rx + rz * rz < distSq) {
+                distSq = rx * rx + rz * rz;
+                t = static_cast<float>((i + u) / kSteps);
+                along = std::lerp(from.distance[i], from.distance[i + 1], u);
+                side = vx * rz >= vz * rx ? 1.0f : -1.0f;
             }
-            if (distSq >= bankLimit * bankLimit) continue;
-            int const area = graph.drainageArea(c, 12);
-            float const join = noise::smoothstep(0.74f, 1.0f, t);
-            float const flow = noise::lerp(static_cast<float>(area), static_cast<float>(graph.drainageArea(to.cell, 12)), join);
-            float const steep = noise::lerp(from.reach.steep, to.reach.steep, join);
-            float const width = noise::lerp(0.013f, 0.008f, steep) * std::sqrt(flow);
-            float const r = static_cast<float>(std::sqrt(distSq)) / width;
-            // 平原河槽两侧留漫滩平肩，山地逐渐收成窄 V 谷。
-            float const banks = 1.0f - noise::smootherstep(1.95f, 3.2f, r);
-            float const channel = 1.0f - noise::smootherstep(0.30f, 1.15f, r);
-            float const valley = noise::clamp01(1.0f - r / 1.65f);
-            float const influence = noise::lerp(banks, valley, steep);
-            if (to.estuary > 0.0f && area >= 2 && from.reach.steep < 0.55f) {
-                float const mouth = to.estuary * (1.0f - noise::smoothstep(0.08f, 0.55f, from.reach.steep))
-                                  * noise::smoothstep(0.36f, 0.76f, t) * (1.0f - noise::smoothstep(0.92f, 1.0f, t))
-                                  * noise::smoothstep(53.0f, 59.0f, surfaceY) * (1.0f - noise::smoothstep(66.0f, 74.0f, surfaceY));
-                float const span = 0.015f + 0.119f * noise::smoothstep(0.38f, 0.95f, t);
-                float const cross = side * static_cast<float>(std::sqrt(distSq)) / span;
-                float const fan = mouth * (1.0f - noise::smoothstep(0.76f, 1.0f, std::abs(cross)));
-                float const fork = side > 0.0f ? 0.67f : 0.48f;
-                float const branch = 1.0f - noise::smoothstep(0.045f, 0.20f, std::abs(std::abs(cross) - fork));
-                // 在分流槽之间堆高浅滩，主槽和两支汊道都保留出海口。
-                float const bar = fan * (1.0f - channel) * (1.0f - branch);
-                deposit = std::max(deposit, bar * std::clamp(65.0f - surfaceY, 0.0f, 6.0f));
-                result.surfaceY = std::min(result.surfaceY, surfaceY - fan * branch * std::clamp(surfaceY - 60.5f, 0.0f, 5.0f));
-                result.influence = std::max(result.influence, fan);
-            }
-            if (influence <= 0.0f) continue;
-            float const depth = noise::lerp(from.reach.depth, to.reach.depth, t);
-            float const grade = noise::lerp(from.height, to.height, t);
-            // 沿中心线保留纵坡，局部突起只允许有限下切，高台地上也能留下浅河床。
-            float const relief = surfaceY - grade;
-            float const localDepth = depth + 0.75f * relief / (1.0f + std::abs(relief) / depth);
-            float const shoulderCut = std::clamp(surfaceY - (grade - depth * 0.25f), 0.0f, localDepth);
-            float const plainCut = banks * noise::lerp(shoulderCut, localDepth, channel);
-            float gate = coastGate;
-            if (area == 1) gate *= noise::smootherstep(0.0f, 0.20f, t);
-            result.surfaceY = std::min(result.surfaceY, surfaceY - gate * noise::lerp(plainCut, localDepth * valley, steep));
-            result.influence = std::max(result.influence, gate * influence);
         }
+        if (distSq >= bankLimit * bankLimit) continue;
+        int const area = graph.drainageArea(c, 12);
+        float const join = noise::smoothstep(0.74f, 1.0f, t);
+        float const flow = noise::lerp(static_cast<float>(area), static_cast<float>(graph.drainageArea(to.cell, 12)), join);
+        float const steep = noise::lerp(from.reach.steep, to.reach.steep, join);
+        float const width = noise::lerp(0.013f, 0.008f, steep) * std::sqrt(flow);
+        float const r = static_cast<float>(std::sqrt(distSq)) / width;
+        if (stage && r >= nearest) continue;
+        float const grade = noise::lerp(from.height, to.height, t);
+        float gate = coastGate;
+        if (stage && grade > 63.0f)
+            gate = noise::smootherstep(-0.62f, -0.55f, vanillaOffsetAt(noises, x, z));
+        if (area == 1) gate *= noise::smootherstep(0.0f, 0.20f, t);
+        if (stage) {
+            if (grade <= 63.0f || r >= 0.72f * gate) continue;
+            // 以弧长分塘，两端锚定公共节点。很缓的河段会有相邻同高塘，
+            // 极陡河段加密跌水，避免在汇入口一次补齐全部落差。
+            double const length = from.distance.back();
+            int const head = static_cast<int>(std::lround(from.height));
+            int const drop = head - static_cast<int>(std::lround(to.height));
+            int const pools = std::max({1, (drop + 2) / 3,
+                static_cast<int>(std::lround(length / noise::lerp(32.0f, 16.0f, from.reach.steep)))});
+            int const step = static_cast<int>(std::floor(along / length * pools + 0.5));
+            stage->level = std::max(63, head - static_cast<int>(std::lround(double(drop) * step / pools)));
+            stage->depth = 1 + static_cast<int>((1.0f - r / 0.72f) * gate * (1.0f + 0.65f * std::sqrt(flow)));
+            nearest = r;
+            continue;
+        }
+        // 平原河槽两侧留漫滩平肩，山地逐渐收成窄 V 谷。
+        float const banks = 1.0f - noise::smootherstep(1.95f, 3.2f, r);
+        float const channel = 1.0f - noise::smootherstep(0.30f, 1.15f, r);
+        float const valley = noise::clamp01(1.0f - r / 1.65f);
+        float const influence = noise::lerp(banks, valley, steep);
+        if (to.estuary > 0.0f && area >= 2 && from.reach.steep < 0.55f) {
+            float const mouth = to.estuary * (1.0f - noise::smoothstep(0.08f, 0.55f, from.reach.steep))
+                              * noise::smoothstep(0.36f, 0.76f, t) * (1.0f - noise::smoothstep(0.92f, 1.0f, t))
+                              * noise::smoothstep(53.0f, 59.0f, surfaceY) * (1.0f - noise::smoothstep(66.0f, 74.0f, surfaceY));
+            float const span = 0.015f + 0.119f * noise::smoothstep(0.38f, 0.95f, t);
+            float const cross = side * static_cast<float>(std::sqrt(distSq)) / span;
+            float const fan = mouth * (1.0f - noise::smoothstep(0.76f, 1.0f, std::abs(cross)));
+            float const fork = side > 0.0f ? 0.67f : 0.48f;
+            float const branch = 1.0f - noise::smoothstep(0.045f, 0.20f, std::abs(std::abs(cross) - fork));
+            // 在分流槽之间堆高浅滩，主槽和两支汊道都保留出海口。
+            float const bar = fan * (1.0f - channel) * (1.0f - branch);
+            deposit = std::max(deposit, bar * std::clamp(65.0f - surfaceY, 0.0f, 6.0f));
+            result.surfaceY = std::min(result.surfaceY, surfaceY - fan * branch * std::clamp(surfaceY - 60.5f, 0.0f, 5.0f));
+            result.influence = std::max(result.influence, fan);
+        }
+        if (influence <= 0.0f) continue;
+        float const depth = noise::lerp(from.reach.depth, to.reach.depth, t);
+        // 沿中心线保留纵坡，局部突起只允许有限下切，高台地上也能留下浅河床。
+        float const relief = surfaceY - grade;
+        float const localDepth = depth + 0.75f * relief / (1.0f + std::abs(relief) / depth);
+        float const shoulderCut = std::clamp(surfaceY - (grade - depth * 0.25f), 0.0f, localDepth);
+        float const plainCut = banks * noise::lerp(shoulderCut, localDepth, channel);
+        result.surfaceY = std::min(result.surfaceY, surfaceY - gate * noise::lerp(plainCut, localDepth * valley, steep));
+        result.influence = std::max(result.influence, gate * influence);
     }
     result.surfaceY += deposit * (1.0f - noise::smoothstep(0.0f, 1.8f, surfaceY - result.surfaceY));
     return result;
+}
+
+} // namespace
+
+RiverColumn carveRiverNetwork(std::shared_ptr<Config const> const& config, OverworldNoises3d const& noises,
+                              int x, int z, uint64_t seed, float surfaceY, float coastGate) noexcept {
+    return sampleNetwork(config, noises, x, z, seed, surfaceY, coastGate, nullptr);
+}
+
+RiverStage riverStageAt(std::shared_ptr<Config const> const& config, OverworldNoises3d const& noises,
+                       int x, int z, uint64_t seed) noexcept {
+    RiverStage stage;
+    sampleNetwork(config, noises, x, z, seed, 0.0f, 1.0f, &stage);
+    return stage;
 }
 
 } // namespace terra_reshape::worldgen

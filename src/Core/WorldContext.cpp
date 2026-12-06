@@ -2,6 +2,8 @@
 
 #include "Core/HookResolver.h"
 #include "Core/Signatures.h"
+#include "WorldGen/Overworld/TerrainBiomes.h"
+#include "mc/world/level/biome/source/BiomeSource.h"
 #include "ll/api/memory/Hook.h"
 #include "ll/api/service/Bedrock.h"
 #include "mc/world/level/Level.h"
@@ -21,6 +23,25 @@ namespace {
 
 std::atomic_bool gNetherVtableLogged{false};
 std::atomic_bool gEndVtableLogged{false};
+
+struct OverworldConstruction {
+    OverworldGeneratorMultinoise& generator;
+    uint64_t seed;
+};
+thread_local OverworldConstruction const* gConstruction = nullptr;
+bool gFactoryHooked = false;
+
+LL_STATIC_HOOK(
+    BiomeFactoryHook, ll::memory::HookPriority::Normal, &OverworldGeneratorMultinoise::makeBiomeSource,
+    std::unique_ptr<BiomeSource>, XoroshiroPositionalRandomFactory const& random, BiomeRegistry const& registry,
+    Biome const* fixed, BaseGameVersion const& version, Experiments const& experiments,
+    OverworldNoises3d const& noises, ChunkBlenderFactory& factory, DimensionHeightRange const& range
+) {
+    auto source = origin(random, registry, fixed, version, experiments, noises, factory, range);
+    if (!gConstruction || fixed || gConstruction->generator.mChunkBlenderFactory.get() != &factory) return source;
+    return worldgen::wrapTerrainBiomes(std::move(source), gConstruction->generator, gConstruction->seed,
+                                       noises, registry, range);
+}
 
 void logVtableCheck(char const* dimName, void const* instance, signatures::TargetSpec const& spec) {
     auto const resolved = resolveVtableOrSignature(instance, spec);
@@ -51,10 +72,17 @@ LL_TYPE_INSTANCE_HOOK(
     ::LevelSeed64  seed,
     ::Biome const* biomeOverride
 ) {
+    OverworldConstruction construction{*this, seed.mValue};
+    auto previous = std::exchange(gConstruction, &construction);
+    auto restore = gsl::finally([&] { gConstruction = previous; });
     void* result = origin(dimension, seed, biomeOverride);
 
     uint64_t const s64 = seed.mValue;
     bindOverworld(*this, s64);
+    if (!gFactoryHooked && !biomeOverride && mNoises->has_value()) {
+        mBiomeSource = worldgen::wrapTerrainBiomes(std::move(mBiomeSource), *this, s64, (*mNoises)->mCommonNoise.get(),
+                                                   dimension.getBiomeRegistry(), dimension.mHeightRange.get());
+    }
 
     logger.info("Bound OverworldGeneratorMultinoise ({:p}) with seed {}.", static_cast<void const*>(this), s64);
     return result;
@@ -172,6 +200,7 @@ uint64_t WorldContext::latestSeed(DimensionKind dim) const noexcept {
 }
 
 void registerWorldContextHooks() {
+    gFactoryHooked = BiomeFactoryHook::hook() == 0;
     OverworldCtorHook::hook();
     NetherCtorHook::hook();
     TheEndCtorHook::hook();
@@ -193,7 +222,14 @@ void bindLoadedGenerators() {
             auto const seed = level->getLevelSeed64();
             if (slot && (*reinterpret_cast<void***>(generator))[*slot]
                         == ll::memory::toFuncPtr(&OverworldGeneratorMultinoise::$decorateWorldGenPostProcess)) {
-                bindOverworld(*static_cast<OverworldGeneratorMultinoise*>(generator), seed.mValue);
+                auto& multi = *static_cast<OverworldGeneratorMultinoise*>(generator);
+                bindOverworld(multi, seed.mValue);
+                if (multi.mNoises->has_value()) {
+                    multi.mBiomeSource = worldgen::wrapTerrainBiomes(
+                        std::move(multi.mBiomeSource), multi, seed.mValue, (*multi.mNoises)->mCommonNoise.get(),
+                        overworld->getBiomeRegistry(), overworld->mHeightRange.get()
+                    );
+                }
             } else {
                 ctx.registerGenerator(generator, seed.mValue, DimensionKind::Overworld);
             }
@@ -213,6 +249,8 @@ void bindLoadedGenerators() {
 }
 
 void unregisterWorldContextHooks() {
+    if (gFactoryHooked) BiomeFactoryHook::unhook();
+    gFactoryHooked = false;
     TheEndCtorHook::unhook();
     NetherCtorHook::unhook();
     OverworldCtorHook::unhook();

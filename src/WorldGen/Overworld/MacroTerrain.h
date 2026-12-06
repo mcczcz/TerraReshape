@@ -16,7 +16,17 @@ struct DensitySculptProbe {
     float strataWall = 0.0f;
     float surfErosion = 0.0f;
     float gorgeWall = 0.0f;
+    float warpWall{}, sinkholeFloor{}, faultFloor{}, plain{};
 };
+
+struct BiomeTerrain {
+    float offset{}, factor{}, uplift{}, mountain{}, plateau{}, karst{}, basin{}, fjord{}, fjordCut{};
+    float volcanic{}, crater{}, glacier{}, badlands{}, gully{}, river{}, waterY{}, playa{};
+};
+
+BiomeTerrain probeBiomeTerrain(
+    std::shared_ptr<Config const> const& config, int quartX, int quartZ, uint64_t seed, OverworldNoises3d const& noises
+) noexcept;
 
 [[nodiscard]] DensitySculptProbe probeDensitySculpt(
     std::shared_ptr<Config const> const& config, int quartX, int quartZ, uint64_t seed, OverworldNoises3d const& noises
@@ -24,6 +34,7 @@ struct DensitySculptProbe {
 
 struct MacroTerrainEval {
     DensitySculptProbe sculpt{};
+    BiomeTerrain    biome{};
     float           vanillaOffset  = 0.0f;
     float           vanillaFactor  = 0.0f;
     float           vanillaJag     = 0.0f;

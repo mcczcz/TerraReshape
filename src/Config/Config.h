@@ -19,13 +19,13 @@ struct OverworldMacroConfig {
     float oceanProtectionMax  = -0.44f;
 };
 
-// 地貌分区：每区抽取一种主要地貌，内部子区提供变体与伴生地貌。
-// 权重是主要地貌的相对出现概率，全部为 0 时等同原版。
+// 地貌分区：造山带决定主峰、前陆与山麓，带外分区提供平原和局部地貌。
+// 权重是各地貌的相对权重，全部为 0 时等同原版。
 struct LandformConfig {
     bool  enabled             = true;
-    int   provinceSize        = 1400;
+    int   provinceSize        = 2600;
     int   blendWidth          = 360;
-    float vanillaWeight       = 2.5f;
+    float vanillaWeight       = 12.0f;
     float hillsWeight         = 3.0f;
     float plateauWeight       = 2.0f;
     float alpineWeight        = 2.0f;

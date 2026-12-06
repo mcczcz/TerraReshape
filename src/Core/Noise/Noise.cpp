@@ -23,27 +23,10 @@ namespace {
 
 [[nodiscard]] constexpr float fade(float t) noexcept { return t * t * t * (t * (t * 6.0f - 15.0f) + 10.0f); }
 
-[[nodiscard]] constexpr float grad2D(uint32_t hash, float x, float z) noexcept {
-    constexpr float diagonal = 0.70710678f;
-    switch (hash & 7u) {
-    case 0:
-        return diagonal * (x + z);
-    case 1:
-        return diagonal * (-x + z);
-    case 2:
-        return diagonal * (x - z);
-    case 3:
-        return diagonal * (-x - z);
-    case 4:
-        return x;
-    case 5:
-        return -x;
-    case 6:
-        return z;
-    default:
-        return -z;
-    }
-}
+struct Gradient { float x, z; };
+constexpr float diagonal = 0.70710678f;
+constexpr Gradient gradients[] = {{diagonal, diagonal}, {-diagonal, diagonal}, {diagonal, -diagonal},
+                                  {-diagonal, -diagonal}, {1, 0}, {-1, 0}, {0, 1}, {0, -1}};
 
 void nextOctave2D(double& x, double& z, float lacunarity) noexcept {
     constexpr double c = 0.7986355100472928, s = 0.6018150231520483; // 37°
@@ -59,9 +42,8 @@ void nextOctave2D(double& x, double& z, float lacunarity) noexcept {
     return ((h & 1u) == 0u ? u : -u) + ((h & 2u) == 0u ? v : -v);
 }
 
-} // namespace
-
-float perlin2D(double x, double z, uint64_t seed) noexcept {
+template <bool WithGradient>
+NoiseGradient2D samplePerlin2D(double x, double z, uint64_t seed) noexcept {
     double const  fx = std::floor(x);
     double const  fz = std::floor(z);
     int32_t const xi = static_cast<int32_t>(fx);
@@ -72,14 +54,76 @@ float perlin2D(double x, double z, uint64_t seed) noexcept {
     float const u = fade(dx);
     float const v = fade(dz);
 
-    float const n00 = grad2D(hash2D(xi, zi, seed), dx, dz);
-    float const n10 = grad2D(hash2D(xi + 1, zi, seed), dx - 1.0f, dz);
-    float const n01 = grad2D(hash2D(xi, zi + 1, seed), dx, dz - 1.0f);
-    float const n11 = grad2D(hash2D(xi + 1, zi + 1, seed), dx - 1.0f, dz - 1.0f);
+    auto const a = gradients[hash2D(xi, zi, seed) & 7u];
+    auto const b = gradients[hash2D(xi + 1, zi, seed) & 7u];
+    auto const c = gradients[hash2D(xi, zi + 1, seed) & 7u];
+    auto const d = gradients[hash2D(xi + 1, zi + 1, seed) & 7u];
+    float const n00 = a.x * dx + a.z * dz;
+    float const n10 = b.x * (dx - 1) + b.z * dz;
+    float const n01 = c.x * dx + c.z * (dz - 1);
+    float const n11 = d.x * (dx - 1) + d.z * (dz - 1);
 
     float const nx0 = lerp(n00, n10, u);
     float const nx1 = lerp(n01, n11, u);
-    return std::clamp(lerp(nx0, nx1, v) * 1.10227f, -1.0f, 1.0f);
+    float const value = lerp(nx0, nx1, v) * 1.10227f;
+    NoiseGradient2D result{std::clamp(value, -1.0f, 1.0f), 0, 0};
+    if constexpr (WithGradient) {
+        auto const fadeSlope = [](float t) { return 30.0f * t * t * (t - 1) * (t - 1); };
+        if (value > -1 && value < 1) {
+            result.dx = 1.10227f * (lerp(lerp(a.x, b.x, u), lerp(c.x, d.x, u), v)
+                                    + fadeSlope(dx) * lerp(n10 - n00, n11 - n01, v));
+            result.dz = 1.10227f * (lerp(lerp(a.z, b.z, u), lerp(c.z, d.z, u), v) + fadeSlope(dz) * (nx1 - nx0));
+        }
+    }
+    return result;
+}
+
+} // namespace
+
+float perlin2D(double x, double z, uint64_t seed) noexcept { return samplePerlin2D<false>(x, z, seed).value; }
+NoiseGradient2D perlin2DGrad(double x, double z, uint64_t seed) noexcept { return samplePerlin2D<true>(x, z, seed); }
+
+float erosionRidges2D(double x, double z, uint64_t seed, int octaves) noexcept {
+    double axisX = 1, axisZ = 0; // 旋转和频率组成的变换矩阵的第一列
+    double gx = 0, gz = 0;
+    float sum = 0, norm = 0, amplitude = 1;
+    for (int i = 0; i < octaves; ++i) {
+        float const weight = amplitude / static_cast<float>(1.0 + 0.65 * (gx * gx + gz * gz));
+        double const u = x + 0.18 * gx, v = z + 0.18 * gz;
+        auto const n = perlin2DGrad(axisX * u - axisZ * v, axisZ * u + axisX * v, deriveSeed(seed, i));
+        float const radius = std::sqrt(n.value * n.value + 0.0004f);
+        float const ridge = std::max(0.0f, 1.0f - 1.6f * (radius - 0.02f));
+        sum += weight * ridge * ridge;
+        norm += amplitude;
+        // 将当前脊形的坡度投回基频空间，再用于下一层的扭曲和衰减。
+        float const slope = -3.2f * weight * ridge * n.value / radius;
+        gx += slope * (axisX * n.dx + axisZ * n.dz);
+        gz += slope * (axisX * n.dz - axisZ * n.dx);
+        nextOctave2D(axisX, axisZ, 2.0f);
+        amplitude *= 0.47f;
+    }
+    return norm > 0 ? sum / norm : 0;
+}
+
+CellularDistances worley2D(double x, double z, uint64_t seed) noexcept {
+    auto const cx = static_cast<int32_t>(std::floor(x)), cz = static_cast<int32_t>(std::floor(z));
+    float const fx = static_cast<float>(x - cx), fz = static_cast<float>(z - cz);
+    float first = 9, second = 9;
+    for (int dz = -2; dz <= 2; ++dz) {
+        for (int dx = -2; dx <= 2; ++dx) {
+            // 跳过与采样点的最小可能距离已经超过 F2 的格子。
+            float const bx = std::max({0.0f, dx + 0.1f - fx, fx - dx - 0.9f});
+            float const bz = std::max({0.0f, dz + 0.1f - fz, fz - dz - 0.9f});
+            if (bx * bx + bz * bz >= second) continue;
+            uint32_t const h = hash2D(cx + dx, cz + dz, seed);
+            float const px = dx + 0.1f + 0.8f * hashToUnit(h) - fx;
+            float const pz = dz + 0.1f + 0.8f * hashToUnit(rehash(h, 1)) - fz;
+            float const distance = px * px + pz * pz;
+            second = std::min(second, std::max(first, distance));
+            first = std::min(first, distance);
+        }
+    }
+    return {std::sqrt(first), std::sqrt(second)};
 }
 
 float perlin3D(double x, double y, double z, uint64_t seed) noexcept {

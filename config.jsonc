@@ -35,16 +35,16 @@
         "oceanProtectionMax": -0.44
     },
 
-    // 地貌分区：每区抽取一种主要地貌，内部子区提供变体与伴生地貌。
+    // 地貌分区：造山带决定主峰、前陆与山麓，带外分区提供平原和局部地貌。
     // 可用 /terra info 查看脚下的分区权重。
     "landforms": {
         "enabled": true,
         // 分区平均尺寸与边界过渡带宽度（方块），都会乘以 continentScale。
-        "provinceSize": 1400,
+        "provinceSize": 2600,
         "blendWidth": 360,
-        // 主要地貌的相对出现概率，设为 0 即不参与分区抽取；全部为 0 等同原版。
+        // 各地貌的相对权重，设为 0 即不参与主地貌分配；全部为 0 等同原版。
         // vanilla 为不做任何改动的原版对照区。
-        "vanillaWeight": 2.5,
+        "vanillaWeight": 12.0,
         "hillsWeight": 3.0,
         "plateauWeight": 2.0,
         "alpineWeight": 2.0,
@@ -150,9 +150,9 @@
     "decoration": {
         "enabled": true,
         "hillsideRockChance": 14,
-        // 低矮植被的基础概率（百分比），林下、岸边和草甸按环境选种。
+        // 地表植被基础概率（百分比），影响林下花草、落叶和湿崖藤蔓。0 同时关闭倒木上的苔毯和蘑菇。
         "lowlandGrassChance": 12,
-        // 补树基础概率（百分比），坡脚、溪谷可成簇，林线附近可生成矮曲树。0 关闭补树和倒木。
+        // 补树基础概率（百分比），针叶林、白桦林、河岸、崖肩和稀树草原按环境选树。0 关闭补树和倒木。
         "groveTreeChance": 36,
         // 基准雪线，实际高度随冷热、湿度、纬度带与坡向浮动。
         "snowLineY": 190,

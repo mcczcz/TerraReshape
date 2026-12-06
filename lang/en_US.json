@@ -1,6 +1,8 @@
 {
     "mod.loaded": "Mod loaded",
     "mod.enabled": "Mod enabled",
+    "biomes.hook_failed": "Overworld biome mapping could not start. Check the terrain and climate hooks.",
+    "biomes.source_in_use": "Another generator wrapper still owns the Overworld biome source. Unloading would invalidate it.",
     "mod.unloaded": "Mod unloaded",
     "config.not_found": "Config file not found, creating a new one at: {}",
     "config.load_error": "Failed to load config file.",

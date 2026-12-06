@@ -53,7 +53,17 @@ struct SculptCacheEntry {
     int x = 0, z = 0;
     bool valid = false;
     DensitySculptProbe probe{};
+    BiomeTerrain biome{};
 };
+
+SculptCacheEntry columnEntry(int x, int z, MacroTerrainEval const& eval) {
+    auto biome = eval.biome;
+    biome.offset = eval.reshapedOffset;
+    biome.factor = eval.reshapedFactor;
+    biome.fjordCut = 128.0f * eval.fjordCut;
+    biome.uplift = 128.0f * (eval.reshapedOffset - eval.vanillaOffset);
+    return {x, z, true, eval.sculpt, biome};
+}
 
 SculptCacheEntry& sculptCacheSlot(
     std::shared_ptr<Config const> const& config, int x, int z, uint64_t seed, OverworldNoises3d const* noises
@@ -117,7 +127,7 @@ RawTerrainInfo* attenuateDetour(
     );
 
     RawTerrainInfo modified{eval.reshapedOffset, eval.reshapedFactor, eval.reshapedJag};
-    sculptCacheSlot(config, quartX, quartZ, binding.seed, binding.noises) = {quartX, quartZ, true, eval.sculpt};
+    sculptCacheSlot(config, quartX, quartZ, binding.seed, binding.noises) = columnEntry(quartX, quartZ, eval);
 
     gSampleCounter.fetch_add(1, std::memory_order_relaxed);
     float const delta = std::abs(eval.reshapedOffset - eval.vanillaOffset);
@@ -132,18 +142,30 @@ RawTerrainInfo* attenuateDetour(
     return gOrigAttenuate(outResult, packedQuartPos, &modified, testFixedChunkBlender, chunkBlenderFactory);
 }
 
-} // namespace
-
-DensitySculptProbe probeDensitySculpt(
+SculptCacheEntry const& probeColumn(
     std::shared_ptr<Config const> const& config, int quartX, int quartZ, uint64_t seed, OverworldNoises3d const& noises
 ) noexcept {
     auto& slot = sculptCacheSlot(config, quartX, quartZ, seed, &noises);
     if (!slot.valid || slot.x != quartX || slot.z != quartZ) {
         auto const raw = noises.computeNoiseValues({quartX, quartZ});
         auto const eval = evaluateOverworldMacro(config, quartX * 4, quartZ * 4, seed, raw.offset, raw.factor, raw.jag, &noises);
-        slot = {quartX, quartZ, true, eval.sculpt};
+        slot = columnEntry(quartX, quartZ, eval);
     }
-    return slot.probe;
+    return slot;
+}
+
+} // namespace
+
+DensitySculptProbe probeDensitySculpt(
+    std::shared_ptr<Config const> const& config, int quartX, int quartZ, uint64_t seed, OverworldNoises3d const& noises
+) noexcept {
+    return probeColumn(config, quartX, quartZ, seed, noises).probe;
+}
+
+BiomeTerrain probeBiomeTerrain(
+    std::shared_ptr<Config const> const& config, int quartX, int quartZ, uint64_t seed, OverworldNoises3d const& noises
+) noexcept {
+    return probeColumn(config, quartX, quartZ, seed, noises).biome;
 }
 
 void registerOverworldMacroHooks() {

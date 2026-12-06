@@ -9,6 +9,7 @@
 #include "WorldGen/Nether/NetherOverhaul.h"
 #include "WorldGen/Overworld/CaveOverhaul.h"
 #include "WorldGen/Overworld/MacroTerrain.h"
+#include "WorldGen/Overworld/TerrainBiomes.h"
 #include "WorldGen/TerrainDecoration.h"
 #include "ll/api/mod/RegisterHelper.h"
 #include <filesystem>
@@ -58,6 +59,9 @@ bool Entry::enable() {
     core::bindLoadedGenerators();
     core::logSignatureDiagnostics();
     worldgen::registerOverworldMacroHooks();
+    if (!worldgen::enableTerrainBiomes()) {
+        logger.error(tr("biomes.hook_failed"));
+    }
     worldgen::registerOverworldCaveHooks();
     worldgen::registerNetherHooks();
     worldgen::registerEndHooks();
@@ -75,12 +79,17 @@ bool Entry::disable() {
     worldgen::unregisterEndHooks();
     worldgen::unregisterNetherHooks();
     worldgen::unregisterOverworldCaveHooks();
+    worldgen::disableTerrainBiomes();
     worldgen::unregisterOverworldMacroHooks();
     logger.info(tr("mod.unloaded"));
     return true;
 }
 
 bool Entry::unload() {
+    if (!worldgen::restoreTerrainBiomeSources()) {
+        logger.error(tr("biomes.source_in_use"));
+        return false;
+    }
     core::unregisterWorldContextHooks();
     getSelf().getLogger().debug("Unloading...");
     return true;

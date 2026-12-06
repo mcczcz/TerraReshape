@@ -42,6 +42,17 @@ namespace terra_reshape::noise {
 
 // Deterministic 2D & 3D gradient Perlin noise in roughly [-1, 1].
 [[nodiscard]] float perlin2D(double x, double z, uint64_t seed) noexcept;
+struct NoiseGradient2D {
+    float value, dx, dz;
+};
+[[nodiscard]] NoiseGradient2D perlin2DGrad(double x, double z, uint64_t seed) noexcept;
+[[nodiscard]] float erosionRidges2D(double x, double z, uint64_t seed, int octaves) noexcept;
+
+struct CellularDistances {
+    float f1, f2;
+    [[nodiscard]] float edge() const noexcept { return f2 - f1; }
+};
+[[nodiscard]] CellularDistances worley2D(double x, double z, uint64_t seed) noexcept;
 [[nodiscard]] float perlin3D(double x, double y, double z, uint64_t seed) noexcept;
 
 // Fractal Brownian Motion in [-1, 1].

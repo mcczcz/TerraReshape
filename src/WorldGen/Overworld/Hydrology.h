@@ -20,11 +20,20 @@ struct RiverColumn {
     float influence;
 };
 
+struct RiverStage {
+    int level{}, depth{};
+};
+
+RiverStage riverStageAt(std::shared_ptr<Config const> const& config, OverworldNoises3d const& noises,
+                       int x, int z, uint64_t seed) noexcept;
+
 float drainageSurfaceY(Config const& config, OverworldNoises3d const& noises, int x, int z, uint64_t seed) noexcept;
 RiverColumn carveRiverNetwork(std::shared_ptr<Config const> const& config, OverworldNoises3d const& noises,
                               int x, int z, uint64_t seed, float surfaceY, float coastGate) noexcept;
 float vanillaOffsetAt(OverworldNoises3d const& noises, int x, int z) noexcept;
 float riverValleyMask(OverworldNoises3d const& noises, int x, int z, float offset, uint64_t seed) noexcept;
 LakeColumn lakeAt(int x, int z, uint64_t seed, int chance, OverworldNoises3d const* noises) noexcept;
+void registerHighWaterHook();
+void unregisterHighWaterHook();
 
 } // namespace terra_reshape::worldgen

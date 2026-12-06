@@ -125,16 +125,28 @@ MacroTerrainEval terrainBeforeRivers(
             if (cell.kind == Landform::Vanilla || cell.weight <= 0.0f) {
                 continue;
             }
-            LandformShape const shape = evaluateLandform(cell, wx, wz, cell.weight, worldSeed, hScale, config.landforms);
+            LandformShape const shape = evaluateLandform(cell, wx, wz, cell.weight, worldSeed, hScale, config.landforms, noises);
             // 丘陵可以延伸到海岸附近；其余大地貌只在 reliefGate 内生效。
             float const gate = cell.kind == Landform::Hills ? 1.0f : reliefGate;
+            float const coverage = inlandMask * gate * (1.0f - riverKeep);
+            out.biome.volcanic = std::max(out.biome.volcanic, coverage * shape.volcanic);
+            out.biome.crater = std::max(out.biome.crater, coverage * shape.crater);
+            out.biome.glacier += coverage * shape.glacier;
+            out.biome.badlands += coverage * shape.badlands;
+            out.biome.gully += coverage * shape.gullyWall;
+            out.biome.playa += coverage * shape.deposits.playa;
             landformDelta   += gate * shape.offsetDelta;
             featureDelta     = std::max(featureDelta, gate * shape.featureDelta);
             rugged          += gate * shape.rugged;
             flatten         += gate * shape.flatten;
             jagSignal       += gate * shape.jagSignal;
             subCanyon       += gate * shape.canyon;
+            out.sculpt.sinkholeFloor += coverage * shape.sinkholeFloor;
+            out.sculpt.faultFloor += coverage * shape.crevasse;
+            out.sculpt.warpWall += coverage * shape.tepuiRim;
+            if (cell.kind == Landform::Alpine) out.sculpt.warpWall += coverage * shape.rugged;
             if (cell.kind == Landform::Karst) {
+                out.sculpt.warpWall += coverage * cell.weight;
                 float const rise = shape.featureDelta * kBlocksPerOffset;
                 if (rise > out.sculpt.karstRise) {
                     out.sculpt.karstRise = rise;
@@ -143,6 +155,8 @@ MacroTerrainEval terrainBeforeRivers(
             } else if (cell.kind == Landform::Plateau || cell.kind == Landform::Cuesta) {
                 out.sculpt.strataWall += std::max(shape.rugged, shape.gullyWall);
             } else if (cell.kind == Landform::Rift) {
+                out.sculpt.faultFloor += coverage * shape.flatten;
+                out.sculpt.strataWall += shape.rugged;
                 out.sculpt.gorgeWall += shape.rugged;
             }
         }
@@ -184,6 +198,13 @@ MacroTerrainEval terrainBeforeRivers(
         float const canyonCut    = std::min(canyonWant, std::max(0.0f, preOffset - canyonFloor));
         float const shapedOffset = preOffset - canyonCut;
         float const landGate = inlandMask * reliefGate * (1.0f - riverKeep);
+        auto weight = [&](Landform kind) { return landGate * weights[static_cast<size_t>(kind)]; };
+        out.biome.mountain = weight(Landform::Alpine) + weight(Landform::Folded);
+        out.biome.plateau = weight(Landform::Plateau);
+        out.biome.karst = weight(Landform::Karst);
+        out.biome.basin = weight(Landform::Basin);
+        out.sculpt.plain = weight(Landform::Vanilla) * (1.0f - noise::smoothstep(-0.32f, -0.20f, vanillaOffset));
+        out.biome.playa += landGate * transition.deposits.playa;
         out.sculpt.karstRise *= landGate;
         out.sculpt.strataWall *= landGate;
         // 峡谷网只取下切带的两侧，平坦谷底不参与岩壁塑形。
@@ -226,7 +247,10 @@ MacroTerrainEval terrainBeforeRivers(
     CoastShape const coast = evaluateCoast(worldBlockX, worldBlockZ, worldSeed, vanillaOffset, config.coast, config.ocean,
                                            hScale, noises, riverKeep);
     out.coast              = coast.weights;
+    out.biome.fjord = coast.weights[static_cast<size_t>(CoastStyle::Fjord)];
+    out.biome.river = riverKeep;
     out.sculpt.surfErosion = noise::clamp01(coast.surfErosion);
+    out.sculpt.warpWall += std::min(out.sculpt.surfErosion, coast.weights[static_cast<size_t>(CoastStyle::Cliffs)]);
     if (std::abs(coast.offsetDelta) > 1e-5f || coast.carveMix > 1e-4f) {
         float coastOffset = newOffset + coast.offsetDelta;
         if (coast.carveMix > 1e-4f) {
@@ -245,6 +269,7 @@ MacroTerrainEval terrainBeforeRivers(
     if (config.decoration.enabled) {
         LakeColumn const lake = lakeAt(worldBlockX, worldBlockZ, worldSeed, config.decoration.tarnChance, noises);
         if (lake.level) {
+            if (lake.interior) out.biome.waterY = static_cast<float>(lake.level);
             sculptKeep *= 1.0f - lake.bank;
             float const target = lake.interior ? yToOffset(lake.bedY) : std::max(newOffset, yToOffset(lake.level + 3.0f));
             newOffset = noise::lerp(newOffset, target, lake.bank);
@@ -257,6 +282,10 @@ MacroTerrainEval terrainBeforeRivers(
     out.sculpt.strataWall *= sculptKeep;
     out.sculpt.surfErosion *= sculptKeep;
     out.sculpt.gorgeWall *= sculptKeep;
+    out.sculpt.warpWall *= sculptKeep;
+    out.sculpt.plain *= sculptKeep;
+    out.sculpt.faultFloor *= sculptKeep;
+    out.sculpt.sinkholeFloor *= sculptKeep;
     out.reshapedFactor = newFactor;
     out.reshapedJag    = newJag;
     return out;
@@ -279,6 +308,7 @@ MacroTerrainEval evaluateOverworldMacro(
     float const coastGate = noise::smootherstep(-0.62f, -0.55f, vanillaOffset);
     auto const river = carveRiverNetwork(config, *noises, x, z, seed, offsetToY(out.reshapedOffset), coastGate);
     if (river.influence > 0.0f) {
+        out.biome.river = std::max(out.biome.river, river.influence);
         out.reshapedOffset = yToOffset(river.surfaceY);
         out.reshapedJag *= 1.0f - river.influence;
         out.reshapedFactor = noise::lerp(out.reshapedFactor, std::max(out.reshapedFactor, 640.0f), river.influence);
@@ -286,6 +316,10 @@ MacroTerrainEval evaluateOverworldMacro(
         out.sculpt.strataWall *= 1.0f - river.influence;
         out.sculpt.surfErosion *= 1.0f - river.influence;
         out.sculpt.gorgeWall *= 1.0f - river.influence;
+        out.sculpt.warpWall *= 1.0f - river.influence;
+        out.sculpt.plain *= 1.0f - river.influence;
+        out.sculpt.faultFloor *= 1.0f - river.influence;
+        out.sculpt.sinkholeFloor *= 1.0f - river.influence;
     }
     return out;
 }
@@ -321,7 +355,7 @@ LandformSurfaceProbe probeLandformSurface(
         if (cell.kind == Landform::Vanilla || cell.weight <= 0.0f) {
             continue;
         }
-        LandformShape const shape = evaluateLandform(cell, wx, wz, cell.weight, worldSeed, hScale, config.landforms);
+        LandformShape const shape = evaluateLandform(cell, wx, wz, cell.weight, worldSeed, hScale, config.landforms, noises);
         probe.volcanic = std::max(probe.volcanic, shape.volcanic);
         probe.crater   = std::max(probe.crater, shape.crater);
         probe.glacier += shape.glacier;
@@ -334,8 +368,7 @@ LandformSurfaceProbe probeLandformSurface(
         probe.talus += gate * shape.talus;
         if (cell.kind == Landform::Folded) {
             probe.foldRidge += 2.0f * shape.rugged;
-            probe.foldDip += cell.weight * static_cast<float>(0.24 * (cell.localX * std::cos(cell.traits.angle)
-                                                                     + cell.localZ * std::sin(cell.traits.angle)));
+            probe.foldDip += shape.foldDip;
         }
     }
     return probe;
@@ -384,9 +417,9 @@ bool applyTerrainPreset(Config& config, std::string_view presetName) {
         ow.oceanProtectionMin = -0.50f;
         ow.oceanProtectionMax = -0.42f;
         lf.enabled            = true;
-        lf.provinceSize       = 2000;
+        lf.provinceSize       = 2200;
         lf.blendWidth         = 400;
-        lf.vanillaWeight      = 5.0f;
+        lf.vanillaWeight      = 14.0f;
         lf.hillsWeight        = 3.0f;
         lf.plateauWeight      = 1.0f;
         lf.alpineWeight       = 1.5f;
@@ -444,9 +477,9 @@ bool applyTerrainPreset(Config& config, std::string_view presetName) {
         ow.oceanProtectionMin = -0.50f;
         ow.oceanProtectionMax = -0.44f;
         lf.enabled            = true;
-        lf.provinceSize       = 1400;
+        lf.provinceSize       = 2600;
         lf.blendWidth         = 360;
-        lf.vanillaWeight      = 2.5f;
+        lf.vanillaWeight      = 12.0f;
         lf.hillsWeight        = 3.0f;
         lf.plateauWeight      = 2.0f;
         lf.alpineWeight       = 2.0f;
@@ -504,7 +537,7 @@ bool applyTerrainPreset(Config& config, std::string_view presetName) {
         ow.oceanProtectionMin = -0.50f;
         ow.oceanProtectionMax = -0.44f;
         lf.enabled            = true;
-        lf.provinceSize       = 2400;
+        lf.provinceSize       = 3200;
         lf.blendWidth         = 420;
         lf.vanillaWeight      = 1.0f;
         lf.hillsWeight        = 2.0f;
