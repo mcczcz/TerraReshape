@@ -550,8 +550,15 @@ protected:
 
 class SurfacePainter : private TerrainColumns {
 public:
-    SurfacePainter(LevelChunk& chunk, TerrainVolume const& volume, core::GeneratorBinding binding, Config const& config)
-    : TerrainColumns(chunk, binding.seed, binding.noises, config), mVolume(volume) {}
+    SurfacePainter(LevelChunk& chunk, TerrainVolume const& volume, core::GeneratorBinding binding,
+                   std::shared_ptr<Config const> const& config, bool paintRiverBars)
+    : TerrainColumns(chunk, binding.seed, binding.noises, *config), mVolume(volume) {
+        if (paintRiverBars && mNoises) {
+            for (int i = 0; i < 5; ++i)
+                for (int j = 0; j < 5; ++j)
+                    mPointBars[i][j] = riverStageAt(config, *mNoises, mMinX + 4 * i, mMinZ + 4 * j, mSeed).pointBar;
+        }
+    }
 
     void run() {
         sampleColumns([&](int x, int z, ColumnInfo& c) {
@@ -582,6 +589,7 @@ public:
 
 private:
     TerrainVolume const& mVolume;
+    std::array<std::array<float, 5>, 5> mPointBars{};
     Block const& blockAt(int x, int y, int z) const { return *mVolume.at(x, y, z); }
     bool isSnowLayer(int x, int y, int z) const {
         return mPal.snowLayers[0] && &blockAt(x, y, z).getBlockType() == &mPal.snowLayers[0]->getBlockType();
@@ -646,6 +654,14 @@ private:
                     : (c.climate.wet > 0.5f ? mPal.mud : mPal.dirt);
                 paint(x, y, z, 2, bed, {&mPal.soil, &mPal.rock, &mPal.sand});
             }
+            return;
+        }
+        int const i = x / 4, j = z / 4;
+        float const fx = (x % 4) * 0.25f, fz = (z % 4) * 0.25f;
+        float const bar = noise::lerp(noise::lerp(mPointBars[i][j], mPointBars[i + 1][j], fx),
+                                      noise::lerp(mPointBars[i][j + 1], mPointBars[i + 1][j + 1], fx), fz);
+        if (bar > 0.32f && slope <= 2 && !isSnow) {
+            paint(x, y, z, 2, patch > 0.04f ? mPal.gravel : mPal.duneSand, {&mPal.soil, &mPal.rock, &mPal.sand});
             return;
         }
         if (sediment.spring > 0.22f || sediment.braid > 0.36f) {
@@ -1747,7 +1763,10 @@ LL_TYPE_INSTANCE_HOOK(TerrainSurfaceHook, ll::memory::HookPriority::Normal, Over
     if (cfg->enabled && cfg->decoration.enabled) {
         auto binding = core::WorldContext::getInstance().find(this);
         TerrainVolume volume(target.mBlockVolume);
-        if (binding && volume.isChunk()) SurfacePainter(chunk, volume, *binding, *cfg).run();
+        if (binding && volume.isChunk()) {
+            bool const paintRiverBars = cfg->overworld.enabled && cfg->overworld.canyonDepth > 0 && !chunkPosNeedsBlending(cp);
+            SurfacePainter(chunk, volume, *binding, cfg, paintRiverBars).run();
+        }
     }
     origin(biome, chunk, target, random, cp);
 }

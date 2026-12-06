@@ -22,6 +22,7 @@ struct RiverColumn {
 
 struct RiverStage {
     int level{}, depth{};
+    float pointBar{};
 };
 
 RiverStage riverStageAt(std::shared_ptr<Config const> const& config, OverworldNoises3d const& noises,

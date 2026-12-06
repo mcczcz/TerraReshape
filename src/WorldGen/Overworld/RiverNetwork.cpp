@@ -29,6 +29,25 @@ struct Reach {
 
 constexpr int kSteps = 20;
 
+struct AbandonedBend {
+    Point apex{}, outward{};
+    float apexT{}, side{}, radius{};
+    int level{};
+    bool wet{};
+
+    // 缺口朝向活河道。缺口两端按圆帽收口，地形和水体使用相同的旧槽断面。
+    float channel(double x, double z) const noexcept {
+        double const dx = x - apex.x, dz = z - apex.z;
+        double const across = dx * outward.x + dz * outward.z - 0.082;
+        double const along = std::abs(dx * outward.z - dz * outward.x);
+        if (along > radius + 0.016 || std::abs(across) > radius + 0.016) return 0;
+        double const radial = std::hypot(along, across);
+        double const distance = across >= -0.5 * radial ? std::abs(radial - radius)
+            : std::hypot(along - 0.8660254 * radius, across + 0.5 * radius);
+        return 1.0f - noise::smoothstep(0.003f, 0.016f, static_cast<float>(distance));
+    }
+};
+
 struct Node {
     Cell cell{}, outlet{};
     double x{}, z{}; // 河网格坐标
@@ -41,6 +60,7 @@ struct Node {
     Point lo{}, hi{};
     std::array<Point, kSteps + 1> curve{};
     std::array<double, kSteps + 1> distance{};
+    AbandonedBend oldBend{};
 };
 
 // 两级摆动在端点的位置和一阶导数都为零，汇流点由上下游共用。
@@ -148,6 +168,41 @@ struct Drainage {
         return n;
     }
 
+    AbandonedBend selectBend(Node const& from, Node const& to, Point normal) noexcept {
+        if (to.height < 67 || from.height > 112 || from.reach.steep > 0.16f || to.estuary > 0) return {};
+        double displacement = 0;
+        int apex = 0;
+        for (int i = 3; i <= kSteps - 3; ++i) {
+            auto const p = from.curve[i];
+            double const offset = (p.x - from.x) * normal.x + (p.z - from.z) * normal.z;
+            if (std::abs(offset) > std::abs(displacement)) {
+                displacement = offset;
+                apex = i;
+            }
+        }
+        if (std::abs(displacement) < 0.085 || drainageArea(from.cell, 12) < 2) return {};
+        float const side = displacement > 0 ? 1.0f : -1.0f;
+        Point const outward{side * normal.x, side * normal.z};
+        Point const p = from.curve[apex];
+        uint32_t const h = noise::cellHash2D(from.cell.x, from.cell.z, seed ^ 0xA11CE09u);
+        float const radius = noise::lerp(0.035f, 0.048f, noise::hashToUnit(h));
+        float const t = static_cast<float>(apex) / kSteps;
+        float const grade = noise::lerp(from.height, to.height, t);
+        // 在旧弯顶和两臂实采地势，避免把山坡或低洼谷底横截成平水面。
+        float low = grade, high = grade;
+        for (int arm : {-1, 0, 1}) {
+            double const across = 0.082 + (arm ? -0.5 : 1.0) * radius;
+            double const along = arm * 0.8660254 * radius;
+            float const y = heightAt(p.x + across * outward.x - along * outward.z,
+                                     p.z + across * outward.z + along * outward.x);
+            low = std::min(low, y);
+            high = std::max(high, y);
+        }
+        if (low < 66 || high - low > 8) return {};
+        return {p, outward, t, side, radius, static_cast<int>(std::floor(low)) - 1,
+                noise::hashToUnit(noise::rehash(h, 1)) < 0.65f};
+    }
+
     void buildCurve(Node& from, Node const& to) noexcept {
         if (from.curveReady) return;
         double const vx = to.x - from.x, vz = to.z - from.z;
@@ -172,6 +227,7 @@ struct Drainage {
             from.lo = {std::min(from.lo.x, q.x), std::min(from.lo.z, q.z)};
             from.hi = {std::max(from.hi.x, q.x), std::max(from.hi.z, q.z)};
         }
+        from.oldBend = selectBend(from, to, {-vz / length, vx / length});
         from.curveReady = true;
     }
 
@@ -205,13 +261,15 @@ RiverColumn sampleNetwork(std::shared_ptr<Config const> const& config, Overworld
     RiverColumn result{surfaceY, 0.0f};
     float deposit = 0.0f;
     float nearest = 0.72f;
+    RiverStage backwater{};
     // 纳入邻格外弯与河岸。先按缓存的包围盒筛选，再求距河心最近的位置。
-    double const bankLimit = stage ? 0.033 : 0.15; // 湿河槽最大半宽为 0.72 × 0.013 × √12。
     graph.selectReaches(x, z);
     for (int index = 0; index < graph.candidateCount; ++index) {
         Cell const c = graph.candidates[index];
         auto& from = graph.route(c);
         auto const& to = graph.route(from.outlet);
+        auto const& bend = from.oldBend;
+        double const bankLimit = stage && !bend.level ? 0.033 : 0.15;
         if (wx < from.lo.x - bankLimit || wx > from.hi.x + bankLimit ||
             wz < from.lo.z - bankLimit || wz > from.hi.z + bankLimit) continue;
         double distSq = bankLimit * bankLimit;
@@ -237,14 +295,29 @@ RiverColumn sampleNetwork(std::shared_ptr<Config const> const& config, Overworld
         float const steep = noise::lerp(from.reach.steep, to.reach.steep, join);
         float const width = noise::lerp(0.013f, 0.008f, steep) * std::sqrt(flow);
         float const r = static_cast<float>(std::sqrt(distSq)) / width;
-        if (stage && r >= nearest) continue;
         float const grade = noise::lerp(from.height, to.height, t);
         float gate = coastGate;
         if (stage && grade > 63.0f)
             gate = noise::smootherstep(-0.62f, -0.55f, vanillaOffsetAt(noises, x, z));
         if (area == 1) gate *= noise::smootherstep(0.0f, 0.20f, t);
+        float oldChannel = 0, bench = 0, pointBar = 0, oldBed = 0;
+        if (bend.level) {
+            oldChannel = bend.channel(wx, wz) * gate;
+            oldBed = bend.level + (bend.wet ? 2.0f - 6.0f * oldChannel : 3.0f - 4.5f * oldChannel);
+            float const span = gate * (1.0f - noise::smoothstep(0.08f, 0.23f, std::abs(t - bend.apexT)));
+            if (side == bend.side) {
+                bench = span * noise::smoothstep(0.76f, 1.12f, r) * (1.0f - noise::smoothstep(1.85f, 2.65f, r));
+            } else {
+                pointBar = span * noise::smoothstep(0.70f, 0.98f, r) * (1.0f - noise::smoothstep(1.35f, 2.0f, r));
+            }
+        }
         if (stage) {
-            if (grade <= 63.0f || r >= 0.72f * gate) continue;
+            stage->pointBar = std::max(stage->pointBar, pointBar);
+            if (bend.wet && oldBed <= bend.level - 1 && (!backwater.level || bend.level < backwater.level)) {
+                backwater.level = bend.level;
+                backwater.depth = bend.level - static_cast<int>(std::ceil(oldBed));
+            }
+            if (grade <= 63.0f || r >= nearest || r >= 0.72f * gate) continue;
             // 以弧长分塘，两端锚定公共节点。很缓的河段会有相邻同高塘，
             // 极陡河段加密跌水，避免在汇入口一次补齐全部落差。
             double const length = from.distance.back();
@@ -278,15 +351,25 @@ RiverColumn sampleNetwork(std::shared_ptr<Config const> const& config, Overworld
             result.surfaceY = std::min(result.surfaceY, surfaceY - fan * branch * std::clamp(surfaceY - 60.5f, 0.0f, 5.0f));
             result.influence = std::max(result.influence, fan);
         }
-        if (influence <= 0.0f) continue;
+        if (influence <= 0.0f && oldChannel <= 0.0f) continue;
         float const depth = noise::lerp(from.reach.depth, to.reach.depth, t);
         // 沿中心线保留纵坡，局部突起只允许有限下切，高台地上也能留下浅河床。
         float const relief = surfaceY - grade;
         float const localDepth = depth + 0.75f * relief / (1.0f + std::abs(relief) / depth);
         float const shoulderCut = std::clamp(surfaceY - (grade - depth * 0.25f), 0.0f, localDepth);
         float const plainCut = banks * noise::lerp(shoulderCut, localDepth, channel);
-        result.surfaceY = std::min(result.surfaceY, surfaceY - gate * noise::lerp(plainCut, localDepth * valley, steep));
-        result.influence = std::max(result.influence, gate * influence);
+        float bed = surfaceY - gate * noise::lerp(plainCut, localDepth * valley, steep);
+        bed = noise::lerp(bed, grade + 3.5f, bench);
+        bed = noise::lerp(bed, grade + 0.75f, pointBar);
+        // 积水线以内完整采用同一湖床标高，只有干岸向周围地面渐变。
+        bed = noise::lerp(bed, oldBed, noise::smoothstep(0.0f, 0.50f, oldChannel));
+        deposit = std::max(deposit, bed - surfaceY);
+        result.surfaceY = std::min(result.surfaceY, bed);
+        result.influence = std::max({result.influence, gate * influence, oldChannel});
+    }
+    if (stage && !stage->level) {
+        stage->level = backwater.level;
+        stage->depth = backwater.depth;
     }
     result.surfaceY += deposit * (1.0f - noise::smoothstep(0.0f, 1.8f, surfaceY - result.surfaceY));
     return result;
