@@ -6,15 +6,17 @@
 
 namespace terra_reshape {
 
-// 所有改动都以原版 offset 为基准叠加增量，不再替换原版地形。
+// 内陆地貌按绝对目标高度塑形，海陆与河谷遮罩控制混合。
 struct OverworldMacroConfig {
+    bool  volumetricTerrain   = true;
     bool  enabled             = true;
     float continentScale      = 1.0f;
-    float elevationAmplitude  = 0.05f;
+    float elevationAmplitude  = 0.12f;
+    float viewReliefBlocks    = 52.0f;
     float jaggednessBoost     = 0.06f;
-    float mountainFactor      = 0.85f;
-    float canyonDepth         = 0.12f;
-    int   peakHeight          = 250;
+    float mountainFactor      = 0.65f;
+    float canyonDepth         = 0.25f;
+    int   peakHeight          = 314;
     float oceanProtectionMin  = -0.50f;
     float oceanProtectionMax  = -0.44f;
 };
@@ -23,9 +25,9 @@ struct OverworldMacroConfig {
 // 权重是各地貌的相对权重，全部为 0 时等同原版。
 struct LandformConfig {
     bool  enabled             = true;
-    int   provinceSize        = 2600;
-    int   blendWidth          = 360;
-    float vanillaWeight       = 4.0f;
+    int   provinceSize        = 1400;
+    int   blendWidth          = 250;
+    float vanillaWeight       = 1.0f;
     float hillsWeight         = 3.0f;
     float plateauWeight       = 2.0f;
     float alpineWeight        = 2.0f;
@@ -36,22 +38,20 @@ struct LandformConfig {
     float volcanoWeight       = 0.5f;
     float butteWeight         = 1.0f;
     float riftWeight          = 0.8f;
-    // 原版地形亲和度 [0, 1]：越高，越会按原版海拔把失配地貌的部分权重转给伴生地貌。
-    float terrainAffinity     = 0.6f;
     // 分区个体差异 [0, 1]：每个分区独立抽取振幅、尺度、走向与变体，同类地貌各不相同。
     float cellVariation       = 0.4f;
-    float hillsAmplitude      = 0.14f;
-    float plateauHeight       = 0.30f;
+    float hillsAmplitude      = 0.28f;
+    float plateauHeight       = 0.50f;
     int   plateauStep         = 18;
     float alpineHeight        = 1.00f;
     float karstHeight         = 0.50f;
     int   karstSpacing        = 80;
-    float basinDepth          = 0.14f;
-    float cuestaHeight        = 0.22f;
-    float foldedHeight        = 0.30f;
+    float basinDepth          = 0.22f;
+    float cuestaHeight        = 0.38f;
+    float foldedHeight        = 0.50f;
     float volcanoHeight       = 0.85f;
     int   volcanoSpacing      = 900;
-    float butteHeight         = 0.30f;
+    float butteHeight         = 0.50f;
     int   butteSpacing        = 240;
 };
 
@@ -122,7 +122,7 @@ struct SurfaceDecorationConfig {
 };
 
 struct Config {
-    int                     version          = 4;
+    int                     version          = 5;
     ll::io::LogLevel        logLevel         = ll::io::LogLevel::Info;
     std::string             language         = "zh_CN";
     bool                    enabled          = true;

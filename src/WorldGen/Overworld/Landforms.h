@@ -66,8 +66,9 @@ struct LandformCell {
 };
 
 struct LandformSample {
-    // 每个分区最多附带一个原版亲和度失配时的伴生地貌。
-    std::array<LandformCell, 2 * (kMaxSoftCells + 4)> cells{};
+    // 分区格子之外，造山带最多贡献五种地貌。
+    std::array<LandformCell, kMaxSoftCells + 5> cells{};
+    float ridgeY{}, summit{}, beltGorge{}; // 造山带横截面和主峰锚定权重
     float foothillFan = 0.0f;
     size_t                                     count = 0;
     LandformWeights                            weights{}; // 按种类汇总，供诊断与峡谷等全局量使用
@@ -90,7 +91,8 @@ struct SurfaceDeposits {
 struct LandformShape {
     SurfaceDeposits deposits{};
     float offsetDelta = 0.0f; // 连续高度增量，offset 单位下 1 格 = 1/128
-    float featureDelta = 0.0f; // 离散峰体高度，重叠时取最高值
+    float featureDelta = 0.0f; // 分区内的离散峰体高度
+    float landmark    = 0.0f; // 台地顶面、高山主脊或盆底的覆盖权重
     float rugged      = 0.0f; // [0, 1]，越高越崎岖（降低 factor）
     float flatten     = 0.0f; // [0, 1]，越高越平整（提高 factor、压低 jag）
     float jagSignal   = 0.0f; // [0, 1]，额外 jag，最终乘 jaggednessBoost
@@ -127,9 +129,6 @@ struct LandformShape {
     OverworldNoises3d const* noises = nullptr
 ) noexcept;
 
-// 原版地形亲和度：按原版 offset 把部分权重转给伴生地貌。
-void applyTerrainAffinity(LandformSample& sample, float vanillaOffset, LandformConfig const& cfg) noexcept;
-
 // wx / wz 为已缩放、已域扭曲的坐标；presence 为分区在该点的权重。
 [[nodiscard]] LandformShape evaluateLandform(
     LandformCell const&   cell,
@@ -143,8 +142,7 @@ void applyTerrainAffinity(LandformSample& sample, float vanillaOffset, LandformC
 ) noexcept;
 
 [[nodiscard]] Landform         dominantLandform(LandformWeights const& weights) noexcept;
-[[nodiscard]] LandformShape transitionLandform(LandformSample const& sample, LandformConfig const& cfg,
-                                               float vanillaOffset) noexcept;
+[[nodiscard]] LandformShape transitionLandform(LandformSample const& sample, LandformConfig const& cfg) noexcept;
 [[nodiscard]] std::string_view landformName(Landform kind) noexcept;
 
 } // namespace terra_reshape::worldgen

@@ -11,6 +11,7 @@ struct OverworldNoises3d;
 namespace terra_reshape::worldgen {
 
 struct DensitySculptProbe {
+    float shattered{}, spires{}, cuestaArch{}, seaArch{};
     float karstRise = 0.0f; // 峰体相对基底的抬升量（方块）
     float karstAngle = 0.0f; // 该峰体所属分区的主走向
     float strataWall = 0.0f;
@@ -32,7 +33,12 @@ BiomeTerrain probeBiomeTerrain(
     std::shared_ptr<Config const> const& config, int quartX, int quartZ, uint64_t seed, OverworldNoises3d const& noises
 ) noexcept;
 
+struct TerrainGates {
+    float nonVanilla{}, presence{}, profile{}, blend{}, view{}, summit{}, canyonKeep{1}, coastKeep{1}, lakeKeep{1}, riverKeep{1};
+};
+
 struct MacroTerrainEval {
+    TerrainGates gates{};
     DensitySculptProbe sculpt{};
     BiomeTerrain    biome{};
     float           vanillaOffset  = 0.0f;
@@ -48,15 +54,16 @@ struct MacroTerrainEval {
     float           canyonCut      = 0.0f;
     float           coastDelta     = 0.0f;
     float           fjordCut       = 0.0f;
-    LandformWeights landforms{}; // 已计入原版亲和度
+    LandformWeights landforms{};
     LandformSample  cells{};
     CoastWeights    coast{};
 };
 
-// 地表装饰与地形塑形使用相同的原版 offset 和地貌亲和度。
+// 地表装饰与地形塑形使用相同的海陆遮罩与地貌权重。
 struct LandformSurfaceProbe {
     SurfaceDeposits deposits{};
     float duneCoast{}, shorePlatform{};
+    float    fracturedRock = 0.0f;
     float    cove = 0.0f;
     Landform dominant   = Landform::Vanilla;
     float    nonVanilla = 0.0f;

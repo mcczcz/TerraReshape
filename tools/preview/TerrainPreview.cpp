@@ -48,6 +48,7 @@ struct Sample {
     float bare;
     float scrub;
     float talus;
+    bool reshapedInland;
 };
 
 struct Color {
@@ -81,6 +82,10 @@ void render(std::shared_ptr<Config const> const& config, fs::path const& output,
     OverworldNoises3d const inputs{seed};
     std::vector<Sample> samples(size * size);
     int inland = 0, plains = 0;
+    constexpr std::array gateNames{"inlandMask", "reliefGate", "nonVanilla", "presence", "profileStrength", "targetBlend",
+                                   "viewCoverage", "summitAnchor", "canyonKeep", "coastKeep", "lakeKeep", "riverCenterKeep"};
+    std::array<double, gateNames.size()> sums{}, landSums{};
+    int landCount = 0;
     for (int row = 0; row < size; ++row) {
         for (int col = 0; col < size; ++col) {
             int const x = cx + (col - size / 2) * step;
@@ -93,7 +98,16 @@ void render(std::shared_ptr<Config const> const& config, fs::path const& output,
                 ++inland;
                 plains += worldgen::dominantLandform(macro.landforms) == worldgen::Landform::Vanilla;
             }
-            samples[row * size + col] = {128.0f * (1.0f + macro.reshapedOffset), surface.bare, surface.scrub, surface.talus};
+            bool const land = macro.inlandMask > 0 && worldgen::dominantLandform(macro.landforms) != worldgen::Landform::Vanilla;
+            landCount += land;
+            auto const& g = macro.gates;
+            std::array const gates{macro.inlandMask, macro.reliefGate, g.nonVanilla, g.presence, g.profile, g.blend,
+                                   g.view, g.summit, g.canyonKeep, g.coastKeep, g.lakeKeep, g.riverKeep};
+            for (size_t i = 0; i < gates.size(); ++i) {
+                sums[i] += gates[i];
+                if (land) landSums[i] += gates[i];
+            }
+            samples[row * size + col] = {128.0f * (1.0f + macro.reshapedOffset), surface.bare, surface.scrub, surface.talus, land};
         }
     }
 
@@ -120,6 +134,37 @@ void render(std::shared_ptr<Config const> const& config, fs::path const& output,
     fs::create_directories(output);
     savePng(output / "terrain.png", size, terrain);
     savePng(output / "surface.png", size, cover);
+    // 仅检查完整圆盘。中心每约 32 格抽一个，邻点使用全部已导出的像素。
+    int checks = 0, hits = 0;
+    int const radius = 160 / step, stride = std::max(1, 32 / step);
+    int const margin = (160 + step - 1) / step;
+    for (int z = margin; z < size - margin; z += stride) for (int x = margin; x < size - margin; x += stride) {
+        auto const& center = samples[z * size + x];
+        if (!center.reshapedInland) continue;
+        ++checks;
+        bool hit = false;
+        for (int dz = -radius; dz <= radius && !hit; ++dz) {
+            int const rx = static_cast<int>(std::sqrt(160 * 160 - dz * dz * step * step)) / step;
+            for (int dx = -rx; dx <= rx; ++dx) {
+                if (std::abs(samples[(z + dz) * size + x + dx].height - center.height) >= 40) { hit = true; break; }
+            }
+        }
+        hits += hit;
+    }
+    using Json = nlohmann::ordered_json;
+    Json stats{{"seed", seed}, {"center", {cx, cz}}, {"step", step}, {"samples", samples.size()},
+               {"nonVanillaInlandSamples", landCount}, {"relief160", {{"tested", checks}, {"passed", hits},
+                   {"passPercent", checks ? Json(100.0 * hits / checks) : Json(nullptr)}}}};
+    for (size_t i = 0; i < gateNames.size(); ++i) {
+        stats["meanGates"]["all"][gateNames[i]] = sums[i] / samples.size();
+        stats["meanGates"]["nonVanillaInland"][gateNames[i]] = landCount ? Json(landSums[i] / landCount) : Json(nullptr);
+    }
+    auto const extrema = std::minmax_element(samples.begin(), samples.end(),
+        [](auto const& a, auto const& b) { return a.height < b.height; });
+    stats["heightY"] = {{"min", extrema.first->height}, {"max", extrema.second->height}};
+    std::ofstream report(output / "stats.json");
+    if (!(report << stats.dump(2) << '\n')) throw std::runtime_error("Cannot write stats.json");
+    std::cout << stats.dump(2) << '\n';
     constexpr std::array labels{"[0, 0.1)", "[0.1, 0.3)", "[0.3, 0.6)", "[0.6, 1.0)", "[1.0, 2.0)", "[2.0, inf)"};
     std::cout << "Surface slope (blocks per block)\n";
     for (size_t i = 0; i < slopeCounts.size(); ++i) {

@@ -1,6 +1,7 @@
 #include "WorldGen/Overworld/CaveOverhaul.h"
 
 #include "Config/Config.h"
+#include "WorldGen/Overworld/VolumeLandforms.h"
 #include "ll/api/memory/Hook.h"
 #include "Core/Noise/Noise.h"
 #include "Core/WorldContext.h"
@@ -55,10 +56,27 @@ std::optional<BreachSite> BreachSite::sample(
     auto const probe = probeDensitySculpt(config, x / 4, z / 4, seed, noises);
     bool const karst = probe.sinkholeFloor > 0.34f;
     bool const fault = probe.faultFloor > 0.25f;
-    float const chance = karst ? 0.80f : fault ? 0.52f : probe.plain > 0.75f ? 1.0f / 256.0f : 0.0f;
-    if (noise::hashToUnit(h) >= chance * std::min(1.0f, caves.cavernStrength / 0.35f)) return {};
     auto const t = probeBiomeTerrain(config, x / 4, z / 4, seed, noises);
     float const rim = 128.0f * (1.0f + t.offset);
+    if (config->overworld.volumetricTerrain && !karst && !fault && rim > 94 && rim < 244
+        && (t.mountain + t.plateau + probe.cuestaArch + probe.shattered > 0.45f)
+        && !t.waterY && t.river < 0.18f && noise::hashToUnit(h) < 0.26f * std::min(1.0f, caves.cavernStrength / 0.35f)) {
+        // 从同一固定厅室向八个方向找下坡，侧洞唇一直切到坡外，而不是开成山顶天坑。
+        int ex = 0, ez = 0;
+        float outlet = rim;
+        constexpr int dirs[][2] = {{32,0},{-32,0},{0,32},{0,-32},{24,24},{24,-24},{-24,24},{-24,-24}};
+        for (auto const& d : dirs) {
+            auto const foot = probeBiomeTerrain(config, (x+d[0])/4, (z+d[1])/4, seed, noises);
+            float const y = 128 * (1 + foot.offset);
+            if (y < outlet && y > 66 && !foot.waterY && foot.river < 0.18f) { ex=d[0]; ez=d[1]; outlet=y; }
+        }
+        if (rim - outlet >= 22) {
+            float const hallY = std::min(rim - 27, outlet + 2);
+            return BreachSite{x, z, rim, hallY, 17, 11, 9, false, float(ex), float(ez), outlet + 5};
+        }
+    }
+    float const chance = karst ? 0.80f : fault ? 0.52f : probe.plain > 0.75f ? 1.0f / 256.0f : 0.0f;
+    if (noise::hashToUnit(h) >= chance * std::min(1.0f, caves.cavernStrength / 0.35f)) return {};
     if (rim < 60 || t.waterY > 0 || t.river > 0.18f || (!karst && !fault && rim > 96)) return {};
     float const height = 15.0f + 5.0f * noise::hashToUnit(noise::rehash(h, 3));
     float const floor = static_cast<float>(std::clamp(caves.bedrockFloorY, -60, 0));
@@ -78,6 +96,13 @@ float BreachSite::hallDistance(int wx, int y, int wz) const noexcept {
 
 float BreachSite::opening(int wx, int y, int wz) const noexcept {
     float const hall = 1.0f - noise::smoothstep(0.88f, 1.10f, hallDistance(wx, y, wz));
+    if (exitX || exitZ) {
+        float const dx = static_cast<float>(wx - x), dz = static_cast<float>(wz - z);
+        float const u = noise::clamp01((dx * exitX + dz * exitZ) / (exitX * exitX + exitZ * exitZ));
+        float const axisY = noise::lerp(hallY, exitY, u);
+        float const d = std::hypot(std::hypot(dx - u * exitX, dz - u * exitZ) / mouth, (y - axisY) / (mouth + 2));
+        return std::max(hall, 1 - noise::smoothstep(0.76f, 1.18f, d));
+    }
     if (y < hallY) return hall;
     float const radius = noise::lerp(7.0f, mouth, noise::smoothstep(hallY + hallHeight, rimY, static_cast<float>(y)));
     // 漏斗偏向一侧展开，东侧岩壁下方直接连到大厅，给瀑布留出连续落差。
@@ -227,7 +252,8 @@ LL_TYPE_INSTANCE_HOOK(
     uint64_t const seedPillar  = noise::deriveSeed(seed, 0xCAFE105ull);
 
     uint64_t carvedInChunk = 0;
-    auto const breach = sculptNoises && !chunkPosNeedsBlending(chunkPos)
+    bool const newTerrain = sculptNoises && !chunkPosNeedsBlending(chunkPos);
+    auto const breach = newTerrain
         ? BreachSite::sample(config, baseBlockX, baseBlockZ, seed, *sculptNoises) : std::nullopt;
 
     for (int gx = 0; gx < kGridX; ++gx) {
@@ -245,9 +271,11 @@ LL_TYPE_INSTANCE_HOOK(
                 }
             }
 
-            if (sculptNoises && surfaceY >= 56) {
+            if (sculptNoises && surfaceY >= 40) {
                 auto const probe = probeDensitySculpt(config, wx / kStepXZ, wz / kStepXZ, seed, *sculptNoises);
-                sculptSurfaceColumn(col, wx, wz, surfaceY, probe, config, seed, *sculptNoises);
+                if (surfaceY >= 56) sculptSurfaceColumn(col, wx, wz, surfaceY, probe, config, seed, *sculptNoises);
+                if (newTerrain && config->overworld.volumetricTerrain)
+                    sculptVolumeLandforms(col, wx, wz, surfaceY, probe, config, seed, *sculptNoises);
             }
 
             if (breach) {

@@ -16,6 +16,7 @@ struct BreachSite {
     int x, z;
     float rimY, hallY, hallRadius, hallHeight, mouth;
     bool waterfall;
+    float exitX{}, exitZ{}, exitY{}; // 非零水平位移表示通往下坡侧的廊道，而非竖井
 
     static std::optional<BreachSite> sample(
         std::shared_ptr<Config const> const& config, int x, int z, uint64_t seed, OverworldNoises3d const& noises

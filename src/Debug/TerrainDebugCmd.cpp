@@ -137,7 +137,7 @@ void registerCommandsNow() {
                 }
             }
 
-            // 各贡献分区：地貌/变体/振幅/尺度/权重（权重已计入原版亲和度）。
+            // 各贡献分区：地貌/变体/振幅/尺度/权重。
             std::string cells;
             for (size_t i = 0; i < eval.cells.count; ++i) {
                 auto const& cell = eval.cells.cells[i];

@@ -17,7 +17,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Terrain preview build failed.' }
     xmake run terrain-preview $configPath $outputPath $Seed $CenterX $CenterZ $Size $Step
     if ($LASTEXITCODE -ne 0) { throw 'Terrain preview generation failed.' }
-    Get-Item -LiteralPath (Join-Path $outputPath 'terrain.png'), (Join-Path $outputPath 'surface.png') |
+    Get-Item -LiteralPath (Join-Path $outputPath 'terrain.png'), (Join-Path $outputPath 'surface.png'), (Join-Path $outputPath 'stats.json') |
         Select-Object -ExpandProperty FullName
 } finally {
     Pop-Location

@@ -1,5 +1,7 @@
 #include "WorldGen/Overworld/Hydrology.h"
 #include "WorldGen/Overworld/TerrainVolume.h"
+#include "WorldGen/Overworld/VolumeLandforms.h"
+#include "WorldGen/Overworld/CaveOverhaul.h"
 #include "Core/WorldContext.h"
 #include "mod/Global.h"
 #include "ll/api/memory/Hook.h"
@@ -83,13 +85,18 @@ LL_TYPE_INSTANCE_HOOK(HighWaterHook, ll::memory::HookPriority::Normal, Overworld
     ChunkLocalNoiseCache const& cache, Aquifer* aquifer, TickUpdate&& tick, bool beards, std::vector<short>* heights) {
     auto cfg = ConfigManager::getInstance().snapshot();
     TerrainVolume volume(box);
-    if (!cfg->enabled || !cfg->overworld.enabled || !cfg->decoration.enabled || !volume.isChunk()
-        || (cfg->overworld.canyonDepth <= 0 && cfg->decoration.tarnChance <= 0) || chunkPosNeedsBlending(cp))
+    bool const water = cfg->decoration.enabled && (cfg->overworld.canyonDepth > 0 || cfg->decoration.tarnChance > 0);
+    bool const cleanup = cfg->overworld.volumetricTerrain && (cfg->landforms.enabled || cfg->coast.enabled)
+                      && isOverworldCaveHookActive();
+    if (!cfg->enabled || !cfg->overworld.enabled || (!water && !cleanup) || !volume.isChunk() || chunkPosNeedsBlending(cp))
         return origin(box, cp, cache, aquifer, std::move(tick), beards, heights);
     // 原版拥有传入回调的移动权。转交其引用包装，出口仍可登记跌水更新。
     origin(box, cp, cache, aquifer, tick ? TickUpdate(std::ref(tick)) : TickUpdate{}, beards, heights);
     auto binding = core::WorldContext::getInstance().find(this);
-    if (binding && binding->noises) fillHighWater(volume, cp, heights, tick, cfg, *binding);
+    if (binding && binding->noises) {
+        if (cleanup) removeDetachedStone(volume, cp.x * 16, cp.z * 16, heights, cfg, binding->seed, *binding->noises);
+        if (water) fillHighWater(volume, cp, heights, tick, cfg, *binding);
+    }
 }
 
 } // namespace

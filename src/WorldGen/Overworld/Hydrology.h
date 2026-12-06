@@ -18,14 +18,8 @@ struct LakeColumn {
 struct RiverColumn {
     float surfaceY;
     float influence;
+    float center{};
 };
-
-struct RiverValley {
-    float grade{}, valley{};
-};
-
-RiverValley riverValleyAt(std::shared_ptr<Config const> const& config, OverworldNoises3d const& noises,
-                          int x, int z, uint64_t seed, float coastGate) noexcept;
 
 struct RiverStage {
     int level{}, depth{};

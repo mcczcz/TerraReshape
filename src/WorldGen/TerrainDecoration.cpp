@@ -551,6 +551,7 @@ protected:
                         c.probe.bare += w * p.bare;
                         c.probe.scrub += w * p.scrub;
                         c.probe.talus += w * p.talus;
+                        c.probe.fracturedRock += w * p.fracturedRock;
                         c.probe.foldRidge += w * p.foldRidge;
                         c.probe.foldDip += w * p.foldDip;
                     }
@@ -678,7 +679,10 @@ private:
                     if (!mPal.rock.contains(blockAt(x, y, z))) continue;
                     float const n = noise::perlin3D(wx / 6.0, y / 3.0, wz / 6.0, mSeed)
                                   + 0.5f * noise::perlin3D(wx / 2.5, y / 1.5, wz / 2.5, mSeed ^ 1);
-                    if (n > 0.45f) set(x, y, z, *mPal.air);
+                    // 破碎区的节理沿岩面跨数格延伸，再以逐块噪声打掉棱角，不把整层挖空。
+                    float const joint = c.probe.fracturedRock * noise::smoothstep(0.50f, 0.90f,
+                        static_cast<float>(std::cos(y * 0.74 + wx * 0.18 + wz * 0.11)));
+                    if (n > 0.45f - 0.24f * joint) set(x, y, z, *mPal.air);
                 }
             }
         }
@@ -924,6 +928,7 @@ public:
             for (int z = 0; z < 16; ++z) {
                 removeHighTrees(x, z);
                 placeBoulder(x, z);
+                if (col(x, z).probe.fracturedRock > 0.18f) placeRockfall(x, z);
             }
         }
         placeWaterfall();
@@ -1666,6 +1671,28 @@ private:
         int const height = static_cast<int>(std::ceil(peak * (1.0f - d * d) - std::max(0.0f, facet - 0.35f)));
         if (!stone || c.y + height >= mRegion.getMaxHeight()) return;
         for (int y = c.y + 1; y <= c.y + height && blockAt(x, y, z).isAir(); ++y) set(x, y, z, *stone);
+    }
+
+    void placeRockfall(int x, int z) {
+        auto const& c = col(x, z);
+        if (!c.valid || c.liquid || c.shaded || nearBlockedColumn(x,z) || groundSlope(x,z) > 3) return;
+        int const wx = mMinX + x, wz = mMinZ + z;
+        int const gx = static_cast<int>(std::floor(wx / 32.0)), gz = static_cast<int>(std::floor(wz / 32.0));
+        auto const h = noise::cellHash2D(gx, gz, mSeed ^ 0xD460u);
+        auto draw = [&](uint32_t n) { return noise::hashToUnit(noise::rehash(h,n)); };
+        if (draw(1) > 0.36f * std::clamp(mConfig.decoration.screeChance, 0, 100) / 100.0f) return;
+        float const dx = wx - (gx * 32 + 10 + 12 * draw(2)), dz = wz - (gz * 32 + 10 + 12 * draw(3));
+        float const radius = 3 + 3 * draw(4);
+        // 一块有棱角的大石和下方几块伴生落石共用固定世界中心，只在本列接地的空气中放置。
+        float const body = 1 - std::hypot(dx / radius, dz / (0.82f * radius));
+        float const foot = 1 - std::hypot((dx - radius) / 2.4f, (dz - 1.5f) / 2.0f);
+        float const chips = 1 - std::hypot((dx + 2.5f) / 1.8f, (dz + radius) / 2.3f);
+        int const height = static_cast<int>(std::ceil(std::max({body * (4 + 3 * draw(5)), 2.8f * foot, 1.7f * chips})));
+        if (height <= 0) return;
+        auto* stone = (h & 1u) ? mPal.andesite : mPal.cobble;
+        if (!stone) stone = mPal.stone;
+        for (int y = c.y + 1; y <= c.y + height && y < mRegion.getMaxHeight() && blockAt(x,y,z).isAir(); ++y)
+            set(x,y,z,*stone);
     }
 
     void decorateBreach(BreachSite const& site) {

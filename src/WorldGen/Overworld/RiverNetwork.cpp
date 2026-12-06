@@ -353,6 +353,8 @@ RiverColumn sampleNetwork(std::shared_ptr<Config const> const& config, Overworld
         // 平原河槽两侧留漫滩平肩，山地逐渐收成窄 V 谷。
         float const banks = 1.0f - noise::smootherstep(1.95f, 3.2f, r);
         float const channel = 1.0f - noise::smootherstep(0.30f, 1.15f, r);
+        float const center = gate * (1.0f - noise::smootherstep(0.22f, 0.72f, r));
+        result.center = std::max(result.center, center);
         float const valley = noise::clamp01(1.0f - r / 1.65f);
         float const influence = noise::lerp(banks, valley, steep);
         if (to.estuary > 0.0f && area >= 2 && from.reach.steep < 0.55f) {
@@ -378,6 +380,8 @@ RiverColumn sampleNetwork(std::shared_ptr<Config const> const& config, Overworld
         float const shoulderCut = std::clamp(surfaceY - (grade - depth * 0.25f), 0.0f, localDepth);
         float const plainCut = banks * noise::lerp(shoulderCut, localDepth, channel);
         float bed = surfaceY - gate * noise::lerp(plainCut, localDepth * valley, steep);
+        // 河网在完整地形上选线，再在自己的河心压到纵剖面，不压掉两岸地貌。
+        bed = noise::lerp(bed, std::min(bed, grade - depth), center);
         bed = noise::lerp(bed, grade + 3.5f, bench);
         bed = noise::lerp(bed, grade + 0.75f, pointBar);
         // 积水线以内完整采用同一湖床标高，只有干岸向周围地面渐变。
@@ -395,26 +399,6 @@ RiverColumn sampleNetwork(std::shared_ptr<Config const> const& config, Overworld
 }
 
 } // namespace
-
-RiverValley riverValleyAt(std::shared_ptr<Config const> const& config, OverworldNoises3d const& noises,
-                          int x, int z, uint64_t seed, float coastGate) noexcept {
-    auto& graph = reachesAt(config, noises, x, z, seed);
-    double const wx = x / graph.spacing, wz = z / graph.spacing;
-    double nearestSq = kValleyLimit * kValleyLimit;
-    RiverValley result{};
-    for (int i = 0; i < graph.candidateCount; ++i) {
-        auto const& from = graph.route(graph.candidates[i]);
-        auto const p = closestPoint(from, wx, wz, kValleyLimit);
-        if (p.distSq >= nearestSq) continue;
-        nearestSq = p.distSq;
-        auto const& to = graph.node(from.outlet);
-        float const gate = coastGate * headwaterGate(graph.drainageArea(from.cell, 12), p.t);
-        result.grade = noise::lerp(from.height, to.height, p.t);
-        result.valley = gate * (1.0f - noise::smootherstep(0.03f, static_cast<float>(kValleyLimit),
-                                                         static_cast<float>(std::sqrt(p.distSq))));
-    }
-    return result;
-}
 
 RiverColumn carveRiverNetwork(std::shared_ptr<Config const> const& config, OverworldNoises3d const& noises,
                               int x, int z, uint64_t seed, float surfaceY, float coastGate) noexcept {
