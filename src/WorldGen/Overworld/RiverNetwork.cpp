@@ -28,6 +28,7 @@ struct Reach {
 };
 
 constexpr int kSteps = 20;
+constexpr double kValleyLimit = 0.30;
 
 struct AbandonedBend {
     Point apex{}, outward{};
@@ -100,8 +101,8 @@ struct Drainage {
                 auto& from = route(c);
                 if (from.outlet == c) continue;
                 buildCurve(from, route(from.outlet));
-                if (x1 >= from.lo.x - 0.15 && x0 <= from.hi.x + 0.15 &&
-                    z1 >= from.lo.z - 0.15 && z0 <= from.hi.z + 0.15) candidates[candidateCount++] = c;
+                if (x1 >= from.lo.x - kValleyLimit && x0 <= from.hi.x + kValleyLimit &&
+                    z1 >= from.lo.z - kValleyLimit && z0 <= from.hi.z + kValleyLimit) candidates[candidateCount++] = c;
             }
         }
     }
@@ -245,8 +246,8 @@ struct Drainage {
     }
 };
 
-RiverColumn sampleNetwork(std::shared_ptr<Config const> const& config, OverworldNoises3d const& noises,
-                          int x, int z, uint64_t seed, float surfaceY, float coastGate, RiverStage* stage) noexcept {
+Drainage& reachesAt(std::shared_ptr<Config const> const& config, OverworldNoises3d const& noises,
+                    int x, int z, uint64_t seed) noexcept {
     thread_local Drainage graph;
     double const spacing = 640.0 * std::max(0.25f, config->overworld.continentScale);
     if (graph.noises != &noises || graph.seed != seed || graph.config != config) {
@@ -257,37 +258,55 @@ RiverColumn sampleNetwork(std::shared_ptr<Config const> const& config, Overworld
         graph.nodes.fill({});
         graph.candidatesReady = false;
     }
-    double const wx = x / spacing, wz = z / spacing;
+    graph.selectReaches(x, z);
+    return graph;
+}
+
+struct ReachPoint {
+    double distSq;
+    float t{};
+    double along{};
+    float side{1.0f};
+};
+
+ReachPoint closestPoint(Node const& from, double wx, double wz, double limit) noexcept {
+    ReachPoint point{limit * limit};
+    if (wx < from.lo.x - limit || wx > from.hi.x + limit ||
+        wz < from.lo.z - limit || wz > from.hi.z + limit) return point;
+    for (int i = 0; i < kSteps; ++i) {
+        Point const a = from.curve[i], b = from.curve[i + 1];
+        double const vx = b.x - a.x, vz = b.z - a.z;
+        double const u = std::clamp(((wx - a.x) * vx + (wz - a.z) * vz) / (vx * vx + vz * vz), 0.0, 1.0);
+        double const rx = wx - a.x - u * vx, rz = wz - a.z - u * vz;
+        double const distSq = rx * rx + rz * rz;
+        if (distSq < point.distSq) {
+            point = {distSq, static_cast<float>((i + u) / kSteps), std::lerp(from.distance[i], from.distance[i + 1], u),
+                     vx * rz >= vz * rx ? 1.0f : -1.0f};
+        }
+    }
+    return point;
+}
+
+float headwaterGate(int area, float t) noexcept {
+    return area == 1 ? noise::smootherstep(0.0f, 0.20f, t) : 1.0f;
+}
+
+RiverColumn sampleNetwork(std::shared_ptr<Config const> const& config, OverworldNoises3d const& noises,
+                          int x, int z, uint64_t seed, float surfaceY, float coastGate, RiverStage* stage) noexcept {
+    auto& graph = reachesAt(config, noises, x, z, seed);
+    double const wx = x / graph.spacing, wz = z / graph.spacing;
     RiverColumn result{surfaceY, 0.0f};
     float deposit = 0.0f;
     float nearest = 0.72f;
     RiverStage backwater{};
     // 纳入邻格外弯与河岸。先按缓存的包围盒筛选，再求距河心最近的位置。
-    graph.selectReaches(x, z);
     for (int index = 0; index < graph.candidateCount; ++index) {
         Cell const c = graph.candidates[index];
         auto& from = graph.route(c);
         auto const& to = graph.route(from.outlet);
         auto const& bend = from.oldBend;
         double const bankLimit = stage && !bend.level ? 0.033 : 0.15;
-        if (wx < from.lo.x - bankLimit || wx > from.hi.x + bankLimit ||
-            wz < from.lo.z - bankLimit || wz > from.hi.z + bankLimit) continue;
-        double distSq = bankLimit * bankLimit;
-        float t = 0.0f;
-        double along = 0.0;
-        float side = 1.0f;
-        for (int i = 0; i < kSteps; ++i) {
-            Point const a = from.curve[i], b = from.curve[i + 1];
-            double const vx = b.x - a.x, vz = b.z - a.z;
-            double const u = std::clamp(((wx - a.x) * vx + (wz - a.z) * vz) / (vx * vx + vz * vz), 0.0, 1.0);
-            double const rx = wx - a.x - u * vx, rz = wz - a.z - u * vz;
-            if (rx * rx + rz * rz < distSq) {
-                distSq = rx * rx + rz * rz;
-                t = static_cast<float>((i + u) / kSteps);
-                along = std::lerp(from.distance[i], from.distance[i + 1], u);
-                side = vx * rz >= vz * rx ? 1.0f : -1.0f;
-            }
-        }
+        auto const [distSq, t, along, side] = closestPoint(from, wx, wz, bankLimit);
         if (distSq >= bankLimit * bankLimit) continue;
         int const area = graph.drainageArea(c, 12);
         float const join = noise::smoothstep(0.74f, 1.0f, t);
@@ -299,7 +318,7 @@ RiverColumn sampleNetwork(std::shared_ptr<Config const> const& config, Overworld
         float gate = coastGate;
         if (stage && grade > 63.0f)
             gate = noise::smootherstep(-0.62f, -0.55f, vanillaOffsetAt(noises, x, z));
-        if (area == 1) gate *= noise::smootherstep(0.0f, 0.20f, t);
+        gate *= headwaterGate(area, t);
         float oldChannel = 0, bench = 0, pointBar = 0, oldBed = 0;
         if (bend.level) {
             oldChannel = bend.channel(wx, wz) * gate;
@@ -376,6 +395,26 @@ RiverColumn sampleNetwork(std::shared_ptr<Config const> const& config, Overworld
 }
 
 } // namespace
+
+RiverValley riverValleyAt(std::shared_ptr<Config const> const& config, OverworldNoises3d const& noises,
+                          int x, int z, uint64_t seed, float coastGate) noexcept {
+    auto& graph = reachesAt(config, noises, x, z, seed);
+    double const wx = x / graph.spacing, wz = z / graph.spacing;
+    double nearestSq = kValleyLimit * kValleyLimit;
+    RiverValley result{};
+    for (int i = 0; i < graph.candidateCount; ++i) {
+        auto const& from = graph.route(graph.candidates[i]);
+        auto const p = closestPoint(from, wx, wz, kValleyLimit);
+        if (p.distSq >= nearestSq) continue;
+        nearestSq = p.distSq;
+        auto const& to = graph.node(from.outlet);
+        float const gate = coastGate * headwaterGate(graph.drainageArea(from.cell, 12), p.t);
+        result.grade = noise::lerp(from.height, to.height, p.t);
+        result.valley = gate * (1.0f - noise::smootherstep(0.03f, static_cast<float>(kValleyLimit),
+                                                         static_cast<float>(std::sqrt(p.distSq))));
+    }
+    return result;
+}
 
 RiverColumn carveRiverNetwork(std::shared_ptr<Config const> const& config, OverworldNoises3d const& noises,
                               int x, int z, uint64_t seed, float surfaceY, float coastGate) noexcept {

@@ -166,7 +166,8 @@ MountainBelt mountainBelt(double x, double z, uint64_t seed) noexcept {
     case 0: {
         // 宽缓长丘，带少量谷地；整体略微抬升。
         float const h     = noise::fbm2D(wx / L, wz / L, salt(t.seed, 0x1A0D10ull), 4, 2.0f, 0.5f);
-        shape.offsetDelta = amp * (0.25f + 1.4f * h);
+        float const hf = 0.65f * h + 0.35f * std::sqrt(h * h + 0.004f);
+        shape.offsetDelta = amp * (0.25f + 1.4f * hf);
         shape.rugged      = 0.15f;
         break;
     }
@@ -238,8 +239,8 @@ shapePlateau(LandformTraits const& t, double wx, double wz, LandformConfig const
     switch (t.variant % 3u) {
     case 0: {
         // 年轻褶皱山：尖锐分叉脊线。
-        float const summit = noise::clamp01(sharpRidge() * (0.5f + 0.5f * massif));
-        shape.offsetDelta  = H * (summit + 0.25f * massif);
+        float const summit = std::pow(noise::clamp01(sharpRidge() * (0.5f + 0.5f * massif)), 1.7f);
+        shape.offsetDelta  = 1.15f * H * (summit + 0.25f * massif);
         shape.rugged       = noise::clamp01(summit * 1.2f);
         shape.jagSignal    = summit * (0.5f + 0.5f * jagNoise);
         break;
@@ -260,8 +261,8 @@ shapePlateau(LandformTraits const& t, double wx, double wz, LandformConfig const
         // 切割山地：脊线被深谷网切开，形成独立峰群与 U 形谷。
         float const valley = 1.0f
                            - noise::smootherstep(
-                                 0.0f,
-                                 0.07f,
+                                 0.025f,
+                                 0.09f,
                                  std::abs(noise::fbm2D(
                                      wx / (520.0 * s),
                                      wz / (520.0 * s),
@@ -1222,22 +1223,14 @@ LandformShape evaluateLandform(
     traits.amplitude *= noise::lerp(0.55f, 1.35f, 0.5f + 0.5f * ampNoise);
     auto shape = evaluateBaseLandform(cell, traits, wx, wz, presence, worldSeed, horizontalScale, cfg, noises);
 
-    // 最短一档至少跨三个 4 格采样间隔，缩小大陆时仍能分辨山脊细节。
+    // 仅保留宽、中尺度底纹。顺坡冲沟在各分区混合后的实际坡面上生成。
     double const scale = std::max(256.0 * traits.scale, 192.0 / horizontalScale);
     double const x = wx / scale, z = wz / scale;
     float const rough = std::min(shape.rugged, presence);
     float const relief = 1.0f - noise::clamp01(shape.flatten / presence);
     float const broad = noise::perlin2D(x, z, salt(traits.seed, 0xA41u));
     float const mid = noise::perlin2D(x * 4.0, z * 4.0, salt(traits.seed, 0xA42u));
-    float detail = presence * (2.5f * broad + 1.5f * mid);
-    bool const eroded = cell.kind == Landform::Alpine || cell.kind == Landform::Hills || cell.kind == Landform::Volcano;
-    if (eroded) {
-        detail *= 0.35f;
-    } else if (rough > 0.0f) {
-        float const fine = noise::perlin2D(x * 8.0, z * 8.0, salt(traits.seed, 0xA43u));
-        float const grit = noise::perlin2D(x * 16.0, z * 16.0, salt(traits.seed, 0xA44u));
-        detail += rough * (6.0f * fine + 3.0f * grit);
-    }
+    float const detail = presence * cell.detailGain * (2.5f * broad + 1.5f * mid);
     shape.offsetDelta += detail * relief * traits.amplitude / 128.0f;
 
     // 同一片中尺度噪声将坡脚打散为落石带，也让较平缓处的草丛聚成斑块。

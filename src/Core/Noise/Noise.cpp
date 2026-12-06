@@ -83,6 +83,41 @@ NoiseGradient2D samplePerlin2D(double x, double z, uint64_t seed) noexcept {
 float perlin2D(double x, double z, uint64_t seed) noexcept { return samplePerlin2D<false>(x, z, seed).value; }
 NoiseGradient2D perlin2DGrad(double x, double z, uint64_t seed) noexcept { return samplePerlin2D<true>(x, z, seed); }
 
+NoiseGradient2D gullies2D(double x, double z, float slopeX, float slopeZ, uint64_t seed) noexcept {
+    float const length = std::hypot(slopeX, slopeZ);
+    if (length < 1e-6f) return {};
+    constexpr float tau = 6.2831853f;
+    float const kx = -tau * slopeZ / length, kz = tau * slopeX / length;
+    auto const x0 = static_cast<int32_t>(std::floor(x - 1.5));
+    auto const z0 = static_cast<int32_t>(std::floor(z - 1.5));
+    NoiseGradient2D sum{}, weights{};
+    for (int iz = z0; iz <= z0 + 3; ++iz) {
+        for (int ix = x0; ix <= x0 + 3; ++ix) {
+            uint32_t const h = hash2D(ix, iz, seed);
+            float const dx = static_cast<float>(ix - x) + hashToUnit(h);
+            float const dz = static_cast<float>(iz - z) + hashToUnit(rehash(h, 1));
+            float const r2 = dx * dx + dz * dz;
+            // 边缘处权重和导数同时归零，跨过格界时条纹连续。
+            float const edge = 1.0f - r2 / 2.25f;
+            if (edge <= 0.0f) continue;
+            float const gaussian = std::exp(-2.0f * r2);
+            float const w = gaussian * edge * edge;
+            float const dw = 4.0f * (w + gaussian * edge / 2.25f);
+            float const phase = kx * dx + kz * dz;
+            float const c = std::cos(phase), s = std::sin(phase);
+            weights.value += w;
+            weights.dx += dw * dx;
+            weights.dz += dw * dz;
+            sum.value += w * c;
+            sum.dx += dw * dx * c + w * s * kx;
+            sum.dz += dw * dz * c + w * s * kz;
+        }
+    }
+    if (weights.value == 0.0f) return {};
+    float const value = sum.value / weights.value;
+    return {value, (sum.dx - value * weights.dx) / weights.value, (sum.dz - value * weights.dz) / weights.value};
+}
+
 float erosionRidges2D(double x, double z, uint64_t seed, int octaves) noexcept {
     double axisX = 1, axisZ = 0; // 旋转和频率组成的变换矩阵的第一列
     double gx = 0, gz = 0;

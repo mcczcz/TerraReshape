@@ -46,6 +46,7 @@ struct NoiseGradient2D {
     float value, dx, dz;
 };
 [[nodiscard]] NoiseGradient2D perlin2DGrad(double x, double z, uint64_t seed) noexcept;
+[[nodiscard]] NoiseGradient2D gullies2D(double x, double z, float slopeX, float slopeZ, uint64_t seed) noexcept;
 [[nodiscard]] float erosionRidges2D(double x, double z, uint64_t seed, int octaves) noexcept;
 
 struct CellularDistances {

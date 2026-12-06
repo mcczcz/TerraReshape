@@ -37,8 +37,6 @@ namespace terra_reshape::worldgen {
 
 namespace {
 
-// perlin2D 输出近似正态分布的标准差（离线采样测得），用于把百分比换算成噪声阈值。
-constexpr float kPerlinSigma = 0.238f;
 constexpr int   kSeaLevel    = 63;
 constexpr int directions[][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
 
@@ -193,6 +191,7 @@ struct Palette {
     ::Block const* cobble = nullptr;
     ::Block const* basalt{}, *obsidian{}, *ash{}, *saltCrust{}, *blackstone{};
     ::Block const* andesite{}, *deepslate{}, *sandstone{}, *redSandstone{};
+    ::Block const* redSand{}, *hardenedClay{}, *terracotta{}, *granite{};
 
     std::vector<::Block const*> strataStone;
     std::vector<::Block const*> strataDry;
@@ -270,6 +269,10 @@ struct Palette {
     p.deepslate = findBlock("minecraft:deepslate");
     p.sandstone = findBlock("minecraft:sandstone");
     p.redSandstone = findBlock("minecraft:red_sandstone");
+    p.redSand = findBlock("minecraft:red_sand");
+    p.hardenedClay = findBlock("minecraft:hardened_clay");
+    p.terracotta = findBlock("minecraft:orange_terracotta");
+    p.granite = findBlock("minecraft:granite");
     if (!p.shortGrass) {
         p.shortGrass = findBlock("minecraft:tallgrass");
     }
@@ -397,6 +400,23 @@ struct ColumnInfo {
     LandformSurfaceProbe probe{};
 };
 
+struct StrataColumn {
+    std::array<Block const*, 12> rock{};
+    std::array<uint16_t, 12> top{};
+    int period{};
+    double phase{}, wx{}, wz{};
+    uint64_t seed{};
+    Block const* lens{};
+
+    Block const* at(int y) const {
+        if (!period) return nullptr;
+        if (lens && noise::perlin3D(wx / 40.0, y / 8.0, wz / 40.0, seed) > 0.55f) return lens;
+        int const level = static_cast<int>(std::floor(y + phase));
+        int const k = (level % period + period) % period;
+        return rock[std::upper_bound(top.begin(), top.end(), k) - top.begin()];
+    }
+};
+
 class TerrainColumns {
 protected:
     TerrainColumns(::LevelChunk& chunk, uint64_t seed, OverworldNoises3d const* noises, Config const& config)
@@ -431,12 +451,56 @@ protected:
         return mCols[idx(x, z)];
     }
 
+    float sobelSlope(int x, int z) const {
+        auto h = [&](int dx, int dz) { return static_cast<float>(col(x + dx, z + dz).y); };
+        float const gx = (h(1,-1) + 2*h(1,0) + h(1,1) - h(-1,-1) - 2*h(-1,0) - h(-1,1)) / 8.0f;
+        float const gz = (h(-1,1) + 2*h(0,1) + h(1,1) - h(-1,-1) - 2*h(0,-1) - h(1,-1)) / 8.0f;
+        return std::hypot(gx, gz);
+    }
+
+    float curvature(int x, int z) const {
+        return (4.0f * col(x, z).y - col(x-1, z).y - col(x+1, z).y - col(x, z-1).y - col(x, z+1).y) / 4.0f;
+    }
+
+    int lowestNeighbor(int x, int z) const {
+        return std::min({col(x-1, z).y, col(x+1, z).y, col(x, z-1).y, col(x, z+1).y});
+    }
+
     [[nodiscard]] float noiseAt(int x, int z, double scale, uint64_t salt) const {
         return noise::perlin2D((mMinX + x) / scale, (mMinZ + z) / scale, noise::deriveSeed(mSeed, salt));
     }
 
     [[nodiscard]] uint32_t hashAt(int x, int y, int z, uint64_t salt) const {
         return noise::rehash(noise::cellHash2D(mMinX + x, mMinZ + z, noise::deriveSeed(mSeed, salt)), static_cast<uint32_t>(y));
+    }
+
+    StrataColumn strataAt(int x, int z) const {
+        StrataColumn s{};
+        s.wx = mMinX + x;
+        s.wz = mMinZ + z;
+        s.seed = mSeed;
+        auto const regions = sampleSoftVoronoi(s.wx, s.wz, mSeed ^ 0x57A7Au, 1400, 60);
+        auto const strongest = std::max_element(regions.cells.begin(), regions.cells.begin() + regions.count,
+            [](SoftCell const& a, SoftCell const& b) { return a.weight < b.weight; });
+        uint32_t const h = strongest->hash;
+        auto const& c = col(x, z);
+        bool const dry = isDryBiome(c.biome) || c.probe.badlands > 0.35f || c.probe.dominant == Landform::Butte;
+        bool const limestone = c.probe.dominant == Landform::Karst || (h & 3u) == 0;
+        auto const& pool = dry ? mPal.strataDry : limestone ? mPal.strataStone : mPal.shale;
+        if (pool.empty()) return s;
+        for (size_t i = 0; i < s.rock.size(); ++i) {
+            uint32_t const r = noise::rehash(h, static_cast<uint32_t>(i));
+            int const thickness = r % 10 < 3 ? 1 + (r >> 8) % 2 : 4 + (r >> 12) % 6;
+            s.period += thickness;
+            s.rock[i] = pool[(r >> 16) % pool.size()];
+            s.top[i] = static_cast<uint16_t>(s.period);
+        }
+        double const angle = 6.283185307 * noise::hashToUnit(noise::rehash(h, 99));
+        double const dip = 0.02 + 0.10 * noise::hashToUnit(noise::rehash(h, 98));
+        s.phase = dip * (s.wx * std::cos(angle) + s.wz * std::sin(angle))
+                + 5.0 * noise::perlin2D(s.wx / 160.0, s.wz / 160.0, mSeed) - c.probe.foldDip;
+        s.lens = (h & 1u) ? mPal.granite : mPal.diorite;
+        return s;
     }
 
     template <class ScanGround>
@@ -552,7 +616,7 @@ class SurfacePainter : private TerrainColumns {
 public:
     SurfacePainter(LevelChunk& chunk, TerrainVolume const& volume, core::GeneratorBinding binding,
                    std::shared_ptr<Config const> const& config, bool paintRiverBars)
-    : TerrainColumns(chunk, binding.seed, binding.noises, *config), mVolume(volume) {
+    : TerrainColumns(chunk, binding.seed, binding.noises, *config), mVolume(volume), mConfigPtr(config) {
         if (paintRiverBars && mNoises) {
             for (int i = 0; i < 5; ++i)
                 for (int j = 0; j < 5; ++j)
@@ -573,28 +637,62 @@ public:
                    (c.water && (mVolume.at(x, c.y, z) == mPal.water || mVolume.at(x, c.y, z) == mPal.flowing)))) --c.y;
             c.valid = mPal.ground.contains(blockAt(x, c.y, z));
         });
-        // 此阶段没有邻块体积。边缘沿本块实测切线外推一格，避免人为削平边界的坡度。
+        // 以边界上的实测高度为锚点，边界两侧共用世界坐标下的塑形高差。
         for (int x = -1; x <= 16; ++x) {
             for (int z = -1; z <= 16; ++z) {
                 int const cx = std::clamp(x, 0, 15), cz = std::clamp(z, 0, 15);
                 if (cx == x && cz == z) continue;
                 auto& edge = mCols[idx(x, z)];
                 edge = col(cx, cz);
-                edge.y += edge.y - col(2 * cx - x, 2 * cz - z).y;
+                if (mNoises) edge.y += static_cast<int>(std::lround(shapedY(x, z) - shapedY(cx, cz)));
             }
         }
+        carveExposedCliffs();
         for (int x = 0; x < 16; ++x)
             for (int z = 0; z < 16; ++z) decorateColumn(x, z);
     }
 
 private:
     TerrainVolume const& mVolume;
+    std::shared_ptr<Config const> mConfigPtr;
     std::array<std::array<float, 5>, 5> mPointBars{};
     Block const& blockAt(int x, int y, int z) const { return *mVolume.at(x, y, z); }
     bool isSnowLayer(int x, int y, int z) const {
         return mPal.snowLayers[0] && &blockAt(x, y, z).getBlockType() == &mPal.snowLayers[0]->getBlockType();
     }
     void set(int x, int y, int z, Block const& block) { mVolume.at(x, y, z) = &block; }
+
+    void carveExposedCliffs() {
+        for (int x = 0; x < 16; ++x) {
+            for (int z = 0; z < 16; ++z) {
+                auto const& c = col(x, z);
+                if (!c.valid || c.liquid) continue;
+                int low = c.y;
+                for (auto const& d : directions) {
+                    auto const& neighbor = col(x + d[0], z + d[1]);
+                    low = std::min(low, neighbor.water ? neighbor.waterY : neighbor.y);
+                }
+                if (c.y - low < 4) continue;
+                double const wx = mMinX + x, wz = mMinZ + z;
+                for (int y = std::max(mVolume.bottom, low + 1); y < c.y - 1; ++y) {
+                    if (!mPal.rock.contains(blockAt(x, y, z))) continue;
+                    float const n = noise::perlin3D(wx / 6.0, y / 3.0, wz / 6.0, mSeed)
+                                  + 0.5f * noise::perlin3D(wx / 2.5, y / 1.5, wz / 2.5, mSeed ^ 1);
+                    if (n > 0.45f) set(x, y, z, *mPal.air);
+                }
+            }
+        }
+    }
+
+    float shapedY(int x, int z) const {
+        int const wx = mMinX + x, wz = mMinZ + z;
+        int const qx = wx >> 2, qz = wz >> 2;
+        float const fx = (wx & 3) * 0.25f, fz = (wz & 3) * 0.25f;
+        auto at = [&](int dx, int dz) {
+            return 128.0f * (1.0f + probeBiomeTerrain(mConfigPtr, qx + dx, qz + dz, mSeed, *mNoises).offset);
+        };
+        return noise::lerp(noise::lerp(at(0, 0), at(1, 0), fx), noise::lerp(at(0, 1), at(1, 1), fx), fz);
+    }
 
     void paint(int x, int y, int z, int depth, Block const* block, std::initializer_list<BlockSet const*> allowed) {
         if (!block) return;
@@ -604,15 +702,12 @@ private:
         }
     }
 
-    void paintStrata(int x, int z, int top, int bottom, std::vector<::Block const*> const& bands, float dip = 0.0f) {
-        if (bands.empty()) return;
-        int const count = static_cast<int>(bands.size());
-        float const warp = -dip + 2.0f * noiseAt(x, z, 48.0, 0xDEC0003ull);
+    void paintStrata(int x, int z, int top, int bottom) {
+        auto const strata = strataAt(x, z);
         for (int yy = top; yy >= bottom; --yy) {
             auto const& current = blockAt(x, yy, z);
             if (!mPal.rock.contains(current) && !mPal.soil.contains(current) && !mPal.sand.contains(current)) continue;
-            auto const band = static_cast<int32_t>(std::floor((static_cast<float>(yy) + warp) / 3.0f));
-            set(x, yy, z, *bands[(band % count + count) % count]);
+            if (auto layer = strata.at(yy)) set(x, yy, z, *layer);
         }
     }
 
@@ -623,21 +718,10 @@ private:
             return;
         }
         int const y      = c.y;
-        int const worldX = mMinX + x;
-        int const worldZ = mMinZ + z;
-
-        int const n[4] = {col(x - 1, z).y, col(x + 1, z).y, col(x, z - 1).y, col(x, z + 1).y};
-        float     slope = 0;
-        int       drop  = 0;
-        int       rise  = 0;
-        for (int ny : n) {
-            slope = std::max(slope, static_cast<float>(std::abs(y - ny)));
-            drop  = std::max(drop, y - ny);
-            rise  = std::max(rise, ny - y);
-        }
-        int const minNeighbor = std::min({n[0], n[1], n[2], n[3]});
-
-        slope = std::max(0.0f, slope + c.dither * 1.8f);
+        int const minNeighbor = lowestNeighbor(x, z);
+        int const drop = y - minNeighbor;
+        float const slope = sobelSlope(x, z);
+        float const k = curvature(x, z);
         float const altitude = y + 6.0f * c.dither;
 
         auto const& ground   = blockAt(x, y, z);
@@ -718,7 +802,7 @@ private:
             return;
         }
         if (dcfg.strataBands && probe.badlands > 0.45f && !mPal.strataDry.empty()) {
-            paintStrata(x, z, y, std::clamp(minNeighbor + 1, std::max(mVolume.bottom, y - 40), y), mPal.strataDry, probe.foldDip);
+            paintStrata(x, z, y, std::clamp(minNeighbor + 1, std::max(mVolume.bottom, y - 40), y));
             return;
         }
 
@@ -753,23 +837,20 @@ private:
         bool const reshaped = probe.nonVanilla > 0.5f;
         bool const folded = probe.dominant == Landform::Folded && probe.foldRidge > 0.27f;
         if (dcfg.strataBands && (folded || (drop + c.dither * 1.8f >= 4.5f && (reshaped || isRockyBiome(c.biome))))) {
-            bool const red = dry || probe.badlands > 0.35f || probe.dominant == Landform::Butte;
-            bool const limestone = probe.dominant == Landform::Karst
-                || (!folded && noiseAt(x, z, 320.0, 0xD35Au) > 0.12f);
-            auto const& bands = red ? mPal.strataDry : (limestone ? mPal.strataStone : mPal.shale);
-            paintStrata(x, z, y, std::clamp(minNeighbor + 1, std::max(mVolume.bottom, y - 40), y), bands, probe.foldDip);
+            paintStrata(x, z, y, std::clamp(minNeighbor + 1, std::max(mVolume.bottom, y - 40), y));
             return;
         }
         if (y >= snowY - 4.0f) {
             float const wind = slope + 2.0f * exposureAt(x, z) + 2.5f * patch;
-            if (wind >= 3.0f) {
+            bool const drift = k < -1.2f;
+            if (wind >= 3.0f && !drift) {
                 auto rock = patch < -0.12f ? mPal.packedIce : (patch > 0.14f ? mPal.calcite : mPal.stone);
                 paint(x, y, z, 2, rock, {&mPal.soil, &mPal.rock, &mPal.frozen});
                 if (y + 1 < mVolume.end && isSnowLayer(x, y + 1, z)) set(x, y + 1, z, *mPal.air);
             } else if (y + 1 < mVolume.end && (blockAt(x, y + 1, z).isAir() || isSnowLayer(x, y + 1, z))) {
                 int const layers = std::clamp(1 + static_cast<int>((y - snowY + 4.0f) * 0.55f - wind), 1, 7);
                 if (isSnow && y < snowY + 9.0f) set(x, y, z, *mPal.stone);
-                if (auto snow = mPal.snowLayers[layers - 1]) set(x, y + 1, z, *snow);
+                if (auto snow = mPal.snowLayers[std::min(7, layers + (drift ? 2 : 0)) - 1]) set(x, y + 1, z, *snow);
             }
             return;
         }
@@ -799,26 +880,32 @@ private:
             paint(x, y, z, 1, patch > 0.0f ? mPal.coarseDirt : mPal.podzol, {&mPal.soil});
             return;
         }
-        // 5. 碎石坡：陡崖脚下堆积碎石、圆石与安山岩。
-        if ((reshaped || isRockyBiome(c.biome)) && rise + c.dither * 1.8f >= 4.5f && isSoil
-            && static_cast<int>(placementRoll(worldX, worldZ, mSeed, c.biomeHash, 0x5Cu)) < dcfg.screeChance) {
-            paint(x, y, z, 2, pickFrom(mPal.scree, hashAt(x, y, z, 0xDEC0004ull)), {&mPal.soil});
-            return;
+        float const rock = noise::smoothstep(0.55f, 1.8f, slope) * (std::clamp(dcfg.hillsideRockChance, 0, 100) / 14.0f)
+                         + 0.8f * noise::smoothstep(rockY - 24.0f, rockY + 8.0f, altitude)
+                         + 0.35f * noise::clamp01(k / 2.0f) - 0.30f * noise::clamp01(-k / 2.0f)
+                         + 0.5f * probe.bare - 0.35f * c.climate.wet
+                         + 0.22f * noiseAt(x, z, 28.0, 0xD380u) + 0.10f * noiseAt(x, z, 7.0, 0xD381u);
+        float const jitter = (hashAt(x, y, z, 0xD382u) & 255u) / 255.0f - 0.5f;
+        int const tier = std::clamp(static_cast<int>(std::floor(rock * 6.0f + 0.6f * jitter)), 0, 6);
+        std::array temperate{mPal.grassBlock, mPal.grassBlock, patch < 0 ? mPal.moss : mPal.coarseDirt,
+                             mPal.coarseDirt, mPal.gravel, patch < 0 ? mPal.andesite : mPal.tuff, mPal.stone};
+        std::array arid{mPal.grassBlock, mPal.coarseDirt, mPal.coarseDirt, mPal.redSand, mPal.hardenedClay,
+                        mPal.terracotta, mPal.redSandstone};
+        std::array cold{patch < 0 ? mPal.podzol : mPal.grassBlock, mPal.coarseDirt, mPal.gravel, mPal.tuff,
+                        mPal.calcite, mPal.stone, mPal.stone};
+        auto const& materials = dry || c.climate.hotDry > 0.6f ? arid : c.climate.cold > 0.6f ? cold : temperate;
+        auto const* cap = materials[tier];
+        if (k < -1.2f) {
+            float const gravel = std::clamp(dcfg.screeChance, 0, 100) / 100.0f;
+            cap = c.climate.wet + patch > gravel ? mPal.moss : mPal.gravel;
         }
-
-        // 6. 岩石露头：按噪声成片出现，而不是逐格随机散点；chance 近似为陡坡上的露头面积比例。
-        float const rockFraction  = std::clamp(dcfg.hillsideRockChance, 0, 100) / 100.0f;
-        float const rockThreshold = kPerlinSigma * 1.6f * (1.0f - 2.0f * rockFraction);
-        bool const highSlope = y >= rockY - 18 && (isSoil || isSand || mPal.rock.contains(ground));
-        bool const outcrop = rockFraction > 0 && slope >= 1.5f && (isRockyBiome(c.biome) || isSteepProvince(probe))
-            && patch > rockThreshold - 0.06f * (std::min(slope, 6.0f) - 2);
-        if (highSlope || outcrop) {
-            float const band = std::max((y - rockY + 18.0f) / 10.0f + 0.35f * slope, outcrop ? 2.0f : 0.0f);
-            auto const* material = band < 1 ? mPal.grassBlock
-                : band < 2 ? (patch < 0 ? mPal.moss : mPal.coarseDirt)
-                : band < 3 ? (patch < -0.12f ? mPal.gravel : (patch > 0.12f ? mPal.andesite : mPal.tuff))
-                           : (patch > 0.18f ? mPal.deepslate : mPal.stone);
-            paint(x, y, z, band < 2 ? 1 : 2, material, {&mPal.soil, &mPal.rock, &mPal.sand});
+        int const soil = tier <= 1 ? std::max(2, 4 - static_cast<int>(2 * slope)) : tier <= 3 ? 2 : 1;
+        paint(x, y, z, 1, cap, {&mPal.soil, &mPal.rock, &mPal.sand});
+        if (tier >= 5) {
+            paint(x, y - 1, z, 3, materials[tier], {&mPal.soil});
+        } else {
+            auto const* subsoil = tier <= 1 || cap == mPal.moss || cap == mPal.grassBlock ? mPal.dirt : cap;
+            paint(x, y - 1, z, soil - 1, subsoil, {&mPal.soil, &mPal.rock, &mPal.sand});
         }
     }
 };
@@ -1588,13 +1675,22 @@ private:
         for (int x = 0; x < 16; ++x) {
             for (int z = 0; z < 16; ++z) {
                 int const wx = mMinX + x, wz = mMinZ + z;
-                if (site.hallDistance(wx, static_cast<int>(site.hallY), wz) >= 0.96f) continue;
+                float const radius = site.hallDistance(wx, static_cast<int>(site.hallY), wz);
+                if (radius > 1.16f) continue;
                 uint32_t const roll = hashAt(x, bottom, z, 0xD310u);
                 float const landing = std::hypot(static_cast<float>(wx - site.x - 6), static_cast<float>(wz - site.z));
                 bool const pool = site.waterfall && mPal.water && landing <= 4.5f;
-                if (!pool && roll % 4 != 0) continue;
+                bool const decorate = radius < 0.96f && (pool || roll % 4 == 0);
+                if (!decorate && !mConfig.decoration.strataBands) continue;
+                auto const strata = mConfig.decoration.strataBands ? strataAt(x, z) : StrataColumn{};
                 for (int y = bottom; y <= top; ++y) {
                     if (site.hallDistance(wx, y, wz) > 1.16f || !mPal.rock.contains(blockAt(x, y, z))) continue;
+                    if (strata.period && (blockAt(x, y + 1, z).isAir() || blockAt(x, y - 1, z).isAir()
+                        || std::ranges::any_of(directions, [&](auto const& d) { return blockAt(x+d[0], y, z+d[1]).isAir(); }))) {
+                        auto const* layer = strata.at(y);
+                        if (layer != &blockAt(x, y, z)) set(x, y, z, *layer);
+                    }
+                    if (!decorate) continue;
                     if (y < site.hallY && blockAt(x, y + 1, z).isAir()) {
                         if (pool) {
                             if (landing < 2.5f && mPal.rock.contains(blockAt(x, y - 1, z))) set(x, y - 1, z, *mPal.water);

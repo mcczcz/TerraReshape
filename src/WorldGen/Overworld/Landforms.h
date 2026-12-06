@@ -62,6 +62,7 @@ struct LandformCell {
     LandformTraits traits{};
     double         localX = 0.0, localZ = 0.0; // 相对分区中心的塑形坐标
     bool           onBelt = false; // 带内使用跨区连续的横向相位和纵向坐标
+    float          detailGain = 1.0f;
 };
 
 struct LandformSample {

@@ -25,7 +25,7 @@ struct LandformConfig {
     bool  enabled             = true;
     int   provinceSize        = 2600;
     int   blendWidth          = 360;
-    float vanillaWeight       = 12.0f;
+    float vanillaWeight       = 4.0f;
     float hillsWeight         = 3.0f;
     float plateauWeight       = 2.0f;
     float alpineWeight        = 2.0f;

@@ -154,6 +154,8 @@ void sculptSurfaceColumn(
     int const reach = std::max(64, static_cast<int>(std::ceil(karst.rise / kStepY)) * kStepY);
     int const firstY = surf > 0 ? 56 : std::max(56, surfaceY - reach);
     int const lastY = std::min(kMinY + (kGridY - 1) * kStepY, surfaceY + 40);
+    float const ledgePhase = warp * wall.steep > 0
+        ? 2.5f * noise::perlin2D(x / 90.0, z / 90.0, seed ^ 0xD309u) : 0.0f;
     for (int y = firstY; y <= lastY; y += kStepY) {
         float& density = column[(y - kMinY) / kStepY];
         float const depth = static_cast<float>(surfaceY - y);
@@ -164,6 +166,9 @@ void sculptSurfaceColumn(
             float const fold = noise::fbm3D(x / 68.0, y / 22.0, z / 68.0, seed ^ 0xD308u, 3);
             float const shift = std::clamp(10.0f * std::sin(y / 10.0f + 3.0f * fold) + 15.0f * fold, -15.0f, 15.0f);
             offset += warp * shift;
+            float const ledge = std::sin(y * 6.2831853f / 13.0f + ledgePhase);
+            float const pit = noise::fbm3D(x / 20.0, y / 8.0, z / 20.0, seed ^ 0xD30Au, 2);
+            offset += warp * (6.0f * noise::smoothstep(0.55f, 0.95f, ledge) + 6.0f * pit);
         }
         if (strata > 0 && band > 0) {
             float const layer = static_cast<float>(std::cos((y - dip) * 6.283185307 / period));

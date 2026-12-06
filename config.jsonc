@@ -44,7 +44,7 @@
         "blendWidth": 360,
         // 各地貌的相对权重，设为 0 即不参与主地貌分配；全部为 0 等同原版。
         // vanilla 为不做任何改动的原版对照区。
-        "vanillaWeight": 12.0,
+        "vanillaWeight": 4.0,
         "hillsWeight": 3.0,
         "plateauWeight": 2.0,
         "alpineWeight": 2.0,
@@ -149,6 +149,7 @@
     // 地表材质表与微地貌装饰。高度带规则只修正被抬高的低地群系（如 Y=230 的 plains），原版高地群系不改。
     "decoration": {
         "enabled": true,
+        // 坡度对岩石度的贡献强度。14 对应标准强度，0 关闭坡度这一项。
         "hillsideRockChance": 14,
         // 地表植被基础概率（百分比），影响林下花草、落叶和湿崖藤蔓。0 同时关闭倒木上的苔毯和蘑菇。
         "lowlandGrassChance": 12,
@@ -158,9 +159,9 @@
         "snowLineY": 190,
         // 基准裸岩线和林线，湿润地区较高，寒冷地区较低。
         "rockLineY": 165,
-        // 崖壁岩层条带：按高度分层换材质，干旱群系用陶瓦色带。
+        // 崖壁与地下大厅共用区域倾斜地层，干旱区使用陶瓦。
         "strataBands": true,
-        // 陡崖脚下碎石坡的覆盖比例（百分比）。
+        // 凹形冲沟对砾石的偏好（0–100），湿润沟底更容易长苔藓。
         "screeChance": 55,
         // 火山锥铺玄武岩、黑石、凝灰岩，火口内为岩浆块与熔岩湖。
         "volcanicSurface": true,

@@ -24,7 +24,7 @@ void fillHighWater(TerrainVolume const& volume, ChunkPos const& cp, std::vector<
     static auto* const flowing = Block::tryGetFromRegistry("minecraft:flowing_water").as_ptr();
     if (!water || !stone || !air) return;
 
-    // 多取一圈真实世界坐标，区块交界处的堤岸和跌水由同一组河段决定。
+    // 多取一圈世界坐标，识别跨区块的河段跌水。
     std::array<WaterColumn, 18 * 18> columns{};
     auto col = [&](int x, int z) -> WaterColumn& { return columns[(x + 1) * 18 + z + 1]; };
     for (int x = -1; x <= 16; ++x) {
@@ -40,35 +40,36 @@ void fillHighWater(TerrainVolume const& volume, ChunkPos const& cp, std::vector<
     for (int x = 0; x < 16; ++x) {
         for (int z = 0; z < 16; ++z) {
             auto const& [lake, river] = col(x, z);
-            int bank = 0;
-            bool lip = false;
-            for (auto [dx, dz] : {std::pair{-1, 0}, {1, 0}, {0, -1}, {0, 1}}) {
-                int const other = col(x + dx, z + dz).river.level;
-                bank = std::max(bank, other);
-                lip |= other > 0 && other < river.level;
-            }
-            int const level = lake.level ? lake.level : river.level;
-            bool const pool = lake.level ? lake.interior && std::floor(lake.bedY) < level : level > 63;
+            bool const pool = lake.level ? lake.interior && std::floor(lake.bedY) < lake.level : river.level > 63;
             bool const lakeRim = lake.level && lake.bank >= 0.99f;
-            if (!pool && !lakeRim && bank <= 63) continue;
+            if (!pool && !lakeRim) continue;
             int const oldTop = volume.top(x, z, air);
+            // 宏观纵坡只给出河水上限。实际地面更低时，就地挖浅槽，岸外保留天然坡面。
+            int const level = lake.level ? lake.level : std::min(river.level, oldTop - 1);
+            if (!lake.level && level <= 63) continue;
             int top = oldTop;
             if (pool && level < volume.end && level > volume.bottom + 1) {
                 int const bed = std::max(volume.bottom, lake.level ? static_cast<int>(std::floor(lake.bedY))
                                                                    : level - river.depth);
                 // 湖底一直封到本湖最深点以下。相邻列深度不同，也不会横向打开洞穴。
-                int const seal = std::max(volume.bottom, level - (lake.level ? 24 : 9));
+                int const seal = lake.level ? std::max(volume.bottom, level - 24) : bed;
                 for (int y = seal; y <= bed; ++y) volume.at(x, y, z) = stone;
                 for (int y = bed + 1; y <= level; ++y) volume.at(x, y, z) = water;
                 for (int y = level + 1; y <= oldTop; ++y) volume.at(x, y, z) = air;
-                if (!lake.level && lip && flowing && tick) {
-                    volume.at(x, level, z) = flowing;
-                    tick({cp.x * 16 + x, level, cp.z * 16 + z}, *flowing, 1);
+                if (!lake.level && flowing && tick) {
+                    bool lip = false;
+                    for (auto [dx, dz] : {std::pair{-1, 0}, {1, 0}, {0, -1}, {0, 1}}) {
+                        int const downstream = col(x + dx, z + dz).river.level;
+                        lip |= downstream > 0 && downstream < level;
+                    }
+                    if (lip) volume.at(x, level, z) = flowing;
+                    if (lip || level < river.level)
+                        tick({cp.x * 16 + x, level, cp.z * 16 + z}, *volume.at(x, level, z), 1);
                 }
                 top = level;
-            } else if (lakeRim || (!level && bank > 63)) {
-                int const rim = std::min(volume.end - 1, lakeRim ? level + 1 : bank);
-                int const base = std::max(volume.bottom, rim - (lakeRim ? 25 : 10));
+            } else if (lakeRim) {
+                int const rim = std::min(volume.end - 1, level + 1);
+                int const base = std::max(volume.bottom, rim - 25);
                 for (int y = base; y <= rim; ++y) volume.at(x, y, z) = stone;
                 top = std::max(oldTop, rim);
             }

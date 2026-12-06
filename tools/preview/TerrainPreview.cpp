@@ -6,6 +6,7 @@
 #include <objidl.h>
 #include <gdiplus.h>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -97,6 +98,8 @@ void render(std::shared_ptr<Config const> const& config, fs::path const& output,
     }
 
     std::vector<uint32_t> terrain(size * size), cover(size * size);
+    constexpr std::array thresholds{0.1f, 0.3f, 0.6f, 1.0f, 2.0f};
+    std::array<int, thresholds.size() + 1> slopeCounts{};
     for (int z = 0; z < size; ++z) {
         for (int x = 0; x < size; ++x) {
             int const left = std::max(0, x - 1), right = std::min(size - 1, x + 1);
@@ -105,6 +108,8 @@ void render(std::shared_ptr<Config const> const& config, fs::path const& output,
             auto const& p = samples[i];
             float const dx = (samples[z * size + right].height - samples[z * size + left].height) / ((right - left) * step);
             float const dz = (samples[bottom * size + x].height - samples[top * size + x].height) / ((bottom - top) * step);
+            float const slope = std::hypot(dx, dz);
+            ++slopeCounts[std::upper_bound(thresholds.begin(), thresholds.end(), slope) - thresholds.begin()];
             float const sun = (0.55f * dx + 0.55f * dz + 0.63f) / std::sqrt(1.0f + dx * dx + dz * dz);
             terrain[i] = pixel(elevationColor(p.height), 0.62f + 0.60f * std::max(0.0f, sun));
             Color color = mix({115, 119, 117}, {54, 151, 74}, p.scrub);
@@ -115,6 +120,13 @@ void render(std::shared_ptr<Config const> const& config, fs::path const& output,
     fs::create_directories(output);
     savePng(output / "terrain.png", size, terrain);
     savePng(output / "surface.png", size, cover);
+    constexpr std::array labels{"[0, 0.1)", "[0.1, 0.3)", "[0.3, 0.6)", "[0.6, 1.0)", "[1.0, 2.0)", "[2.0, inf)"};
+    std::cout << "Surface slope (blocks per block)\n";
+    for (size_t i = 0; i < slopeCounts.size(); ++i) {
+        double const share = static_cast<double>(slopeCounts[i]) / samples.size();
+        std::cout << labels[i] << "  " << std::string(static_cast<size_t>(std::lround(50 * share)), '#')
+                  << "  " << slopeCounts[i] << " (" << 100 * share << "%)\n";
+    }
     if (inland) std::cout << "Vanilla-dominant inland samples: " << plains << "/" << inland
                           << " (" << 100.0 * plains / inland << "%)\n";
 }
