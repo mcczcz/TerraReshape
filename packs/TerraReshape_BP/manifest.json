@@ -2,11 +2,11 @@
   "format_version": 2,
   "header": {
     "name": "TerraReshape Biomes",
-    "description": "Registers TerraReshape landform biomes.",
+    "description": "Registers TerraReshape landform biomes and village buildings.",
     "uuid": "34cb99d3-7406-4db1-a298-96ce44934326",
     "version": [
       1,
-      1,
+      3,
       0
     ],
     "min_engine_version": [
@@ -21,7 +21,7 @@
       "uuid": "ae13cad7-59ee-4d8b-8437-7841888ef302",
       "version": [
         1,
-        1,
+        3,
         0
       ]
     }

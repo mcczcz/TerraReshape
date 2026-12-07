@@ -6,6 +6,7 @@
 #include "WorldGen/Nether/NetherOverhaul.h"
 #include "WorldGen/Overworld/CaveOverhaul.h"
 #include "WorldGen/Overworld/MacroTerrain.h"
+#include "WorldGen/Overworld/Villages.h"
 #include "ll/api/command/CommandHandle.h"
 #include "ll/api/command/CommandRegistrar.h"
 #include "ll/api/command/runtime/ParamKind.h"
@@ -13,8 +14,8 @@
 #include "ll/api/command/runtime/RuntimeOverload.h"
 #include "ll/api/event/EventBus.h"
 #include "ll/api/event/ListenerBase.h"
-#include "ll/api/event/server/ServerStartedEvent.h"
-#include "ll/api/service/GamingStatus.h"
+#include "ll/api/event/command/ServerCommandRegisterEvent.h"
+#include "ll/api/service/Bedrock.h"
 #include "mc/server/commands/CommandOrigin.h"
 #include "mc/server/commands/CommandOutput.h"
 #include "mc/server/commands/CommandPermissionLevel.h"
@@ -31,7 +32,7 @@ namespace terra_reshape::debug {
 
 namespace {
 
-ll::event::ListenerPtr gServerStartedListener;
+ll::event::ListenerPtr gCommandRegisterListener;
 
 void registerCommandsNow() {
     auto& registrar = ll::command::CommandRegistrar::getServerInstance();
@@ -210,6 +211,23 @@ void registerCommandsNow() {
             ));
         });
 
+    cmd.runtimeOverload().text("village").required("type",ll::command::ParamKind::String)
+        .execute([](CommandOrigin const& origin, CommandOutput& output, ll::command::RuntimeCommand const& runtime) {
+            auto const& type = runtime["type"].get<ll::command::ParamKind::String>();
+            auto* dimension = origin.getDimension();
+            auto binding = dimension ? core::WorldContext::getInstance().find(dimension->mWorldGenerator) : std::nullopt;
+            auto cfg = ConfigManager::getInstance().snapshot();
+            if (!binding || !binding->noises || !cfg->enabled || !cfg->overworld.enabled || !cfg->overworld.villages
+                || (type != "alpine" && type != "plateau" && type != "jungle" && type != "marsh")) {
+                output.error("{}",tr("villages.usage"));
+                return;
+            }
+            auto pos = origin.getBlockPosition();
+            auto site = worldgen::locateVillage(*dimension,binding->seed,pos.x,pos.z,type);
+            if (site) output.success("{}",tr(site->generated ? "villages.located" : "villages.planned",type,site->x,site->y,site->z));
+            else output.error("{}",tr("villages.not_found",type));
+        });
+
     // /terra preset <name>
     cmd.runtimeOverload()
         .text("preset")
@@ -248,28 +266,28 @@ void registerCommandsNow() {
         }
     );
 
-    logger.info("Registered /terra command (status | info | preset | reload).");
+    logger.info("Registered /terra command (status | info | village | preset | reload).");
 }
 
 } // namespace
 
 void registerTerrainCommands() {
-    if (ll::getGamingStatus() == ll::GamingStatus::Running) {
+    if (ll::service::getCommandRegistry(false)) {
         registerCommandsNow();
         return;
     }
     auto& bus = ll::event::EventBus::getInstance();
-    if (!gServerStartedListener) {
-        gServerStartedListener = bus.emplaceListener<ll::event::ServerStartedEvent>(
-            [](ll::event::ServerStartedEvent&) { registerCommandsNow(); }
+    if (!gCommandRegisterListener) {
+        gCommandRegisterListener = bus.emplaceListener<ll::event::ServerCommandRegisterEvent>(
+            [](ll::event::ServerCommandRegisterEvent&) { registerCommandsNow(); }
         );
     }
 }
 
 void unregisterTerrainCommands() {
-    if (gServerStartedListener) {
-        ll::event::EventBus::getInstance().removeListener(gServerStartedListener);
-        gServerStartedListener.reset();
+    if (gCommandRegisterListener) {
+        ll::event::EventBus::getInstance().removeListener(gCommandRegisterListener);
+        gCommandRegisterListener.reset();
     }
 }
 

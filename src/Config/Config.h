@@ -8,6 +8,7 @@ namespace terra_reshape {
 
 // 内陆地貌按绝对目标高度塑形，海陆与河谷遮罩控制混合。
 struct OverworldMacroConfig {
+    bool  villages            = true;
     bool  volumetricTerrain   = true;
     bool  enabled             = true;
     float continentScale      = 1.0f;

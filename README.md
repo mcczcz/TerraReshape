@@ -35,16 +35,30 @@
 
 主世界使用 42 个 `terrareshape:` 群系。原有 10 个地貌 ID 继续作为基础群系；新增 32 个群系按洞厅、水体、强地貌特征、海岸和海拔坡度选择。区块生成与位置查询使用相同的判定。完整清单见 [生物群系策划](docs/biome-plan.md)。
 
-**启用（BDS）**：构建产物的 `bin/TerraReshape/packs/`（安装后为 `mods/TerraReshape/packs/`）包含两个包。停服后，把 `TerraReshape_BP` 复制到服务器的 `behavior_packs/`，把 `TerraReshape_RP` 复制到 `resource_packs/`。在目标世界的以下两个 JSON 数组中分别**追加**对应条目，不覆盖已有包；重启服务器并让玩家接受世界资源包。
-
-| 世界目录下的文件 | 要追加的条目 |
-| --- | --- |
-| `world_behavior_packs.json` | `{"pack_id":"34cb99d3-7406-4db1-a298-96ce44934326","version":[1,1,0]}` |
-| `world_resource_packs.json` | `{"pack_id":"19985408-96a1-42a6-a1ae-23f590a8e98a","version":[1,1,0]}` |
+**安装到 BDS**。停服后，将构建产物 `bin/TerraReshape/` 整个复制到 `mods/TerraReshape/`，再启动服务器。LeviLamina 26.60.13 会扫描模组目录中的 `behavior_packs/TerraReshape_BP/` 和 `resource_packs/TerraReshape_RP/`，并在初始化世界时将模组行为包加入行为包栈。行为包清单声明了对配套资源包的依赖。
 
 建议在新世界或备份副本上启用。不重写旧区块；若行为包未加载，日志会列出缺失的 ID，对应地貌回退到原有群系。已有区块使用了自定义 ID 后，不要直接移除行为包。
 
-**调色不需要重编 DLL。** 例如只改峰林：在已启用的资源包里编辑 `biomes/karst.client_biome.json` 的 `grass_appearance.color`（草）、`foliage_appearance.color`（叶）和 `water_appearance.surface_color`（水面）；在 `fogs/karst.json` 编辑 `distance.air.fog_color`（空气雾）与 `distance.water.fog_color`（水下雾）。色值均为 `#RRGGBB`。调好后重新加载资源包；向玩家发布更新时同步递增资源包版本、行为包的依赖版本以及世界包列表对应版本，避免客户端继续使用旧缓存。
+**调色不需要重编 DLL。** 例如只改峰林：在已启用的资源包里编辑 `biomes/karst.client_biome.json` 的 `grass_appearance.color`（草）、`foliage_appearance.color`（叶）和 `water_appearance.surface_color`（水面）；在 `fogs/karst.json` 编辑 `distance.air.fog_color`（空气雾）与 `distance.water.fog_color`（水下雾）。色值均为 `#RRGGBB`。调好后重新加载资源包；向玩家发布更新时同步递增资源包版本和行为包的依赖版本，避免客户端继续使用旧缓存。
+
+### 村庄
+
+`overworld.villages` 默认开启。升级时一并更新 DLL 和随模组发布的两个包。村庄由服务端在新生成区域放置。
+
+| 村型 | 选址 | 特色建筑 |
+| --- | --- | --- |
+| 高原 `plateau` | 台地上有足够退崖距离的平面 | 石匠作坊、谷仓、蓄水院 |
+| 高山 `alpine` | 高山草甸、林线缓坡 | 山路驿舍、羊圈、柴棚，陡处尝试折返路 |
+| 沼泽 `marsh` | 牛轭湖湿地、沼泽和红树林的浅水岸线 | 吊脚屋、渔屋、修船棚、晒网棚 |
+| 丛林 `jungle` | 丛林、竹林和湿润喀斯特低地 | 高脚屋、制箭作坊、制图屋、可可园 |
+
+原版村庄铺路时会按整条街道的坡度衔接路口和门前台阶，相邻路面最多升降一格。遇到山坡时，在街道范围内挖低高处、垫高低处并留出通行净空。即使周边没有扩建用地，道路也会独立修整。
+
+原版五类村庄会从街边的空地中挑选 1–3 处扩建。除原有建筑外，平原村可生成带水渠的菜园，沙漠村有陶窑和晾坯棚，热带草原村有染缸与晾布架，针叶林村有锯木棚，雪原村有带磨石和锻造台的修具铺。废弃村保留原貌。
+
+四类新村庄在建村时各生成一只铁傀儡，出生点位于村中心钟亭旁。这次生成独立于村民数量、床位和工作站。
+
+服主可在主世界用 `/terra village jungle` 等命令搜索周围 7×7 个村庄网格。对已生成区块，命令查找村中心的钟和台座；对新区块，命令使用自然生成的布局、原版村庄避让与模板检查，并标明“已通过布局检查”。结果包含 X、Y、Z。可在测试世界用 `/structure load "terrareshape:village/plateau/cistern" ~ ~ ~` 单独查看建筑。
 
 ### 三维地貌
 

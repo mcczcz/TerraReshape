@@ -8,6 +8,7 @@
 #include "WorldGen/Overworld/Hydrology.h"
 #include "WorldGen/Overworld/TerrainVolume.h"
 #include "WorldGen/Overworld/TerrainBiome.h"
+#include "WorldGen/Overworld/Villages.h"
 #include "mc/world/level/BlockVolumeTarget.h"
 #include "mod/Global.h"
 #include "ll/api/memory/Hook.h"
@@ -2242,11 +2243,16 @@ LL_TYPE_INSTANCE_HOOK(
             ? BreachSite::sample(config, cp.x * 16, cp.z * 16, seed, *noises) : std::nullopt;
         ChunkDecorator{chunk, region, seed, noises, *config}.run(breach);
     }
+    if (config->enabled && config->overworld.enabled && config->overworld.villages) {
+        if (auto binding = core::WorldContext::getInstance().find(this))
+            decorateVillages(*this, region, chunk.mPosition.get(), binding->seed);
+    }
 }
 
 } // namespace
 
 void registerTerrainDecorationHook() {
+    registerVillageResidentHooks();
     registerHighWaterHook();
     TerrainSurfaceHook::hook();
     NaturalTreePositionHook::hook();
@@ -2257,6 +2263,7 @@ void registerTerrainDecorationHook() {
 
 void unregisterTerrainDecorationHook() {
     TerrainDecorationHook::unhook();
+    unregisterVillageResidentHooks();
     TreeDecorationScopeHook::unhook();
     NaturalTreeSpawnHook::unhook();
     NaturalTreePositionHook::unhook();

@@ -67,9 +67,14 @@ target("TerraReshape")
         local output_dir = path.join(os.projectdir(), "bin", target:name())
         os.mkdir(output_dir)
         os.cp(path.join(os.projectdir(), "config.jsonc"), path.join(output_dir, "config.jsonc"))
-        local packs_dst = path.join(output_dir, "packs")
-        os.mkdir(packs_dst)
-        os.cp(path.join(os.projectdir(), "packs", "*"), packs_dst)
+        for pack_dir, pack_name in pairs({
+            behavior_packs = "TerraReshape_BP",
+            resource_packs = "TerraReshape_RP"
+        }) do
+            local destination = path.join(output_dir, pack_dir, pack_name)
+            os.mkdir(destination)
+            os.cp(path.join(os.projectdir(), "packs", pack_name, "*"), destination)
+        end
 
         local lang_src = path.join(os.projectdir(), "lang")
         local lang_dst = path.join(output_dir, "lang")
