@@ -1,0 +1,22 @@
+{
+  "format_version": "1.21.120",
+  "minecraft:client_biome": {
+    "description": {
+      "identifier": "terrareshape:rift"
+    },
+    "components": {
+      "minecraft:grass_appearance": {
+        "color": "#A8B160"
+      },
+      "minecraft:foliage_appearance": {
+        "color": "#86973F"
+      },
+      "minecraft:water_appearance": {
+        "surface_color": "#3E7FA8"
+      },
+      "minecraft:fog_appearance": {
+        "fog_identifier": "terrareshape:rift"
+      }
+    }
+  }
+}

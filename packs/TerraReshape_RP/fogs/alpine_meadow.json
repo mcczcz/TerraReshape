@@ -1,0 +1,22 @@
+{
+  "format_version": "1.16.100",
+  "minecraft:fog_settings": {
+    "description": {
+      "identifier": "terrareshape:alpine_meadow"
+    },
+    "distance": {
+      "air": {
+        "fog_start": 0.73,
+        "fog_end": 1,
+        "fog_color": "#D6E6F0",
+        "render_distance_type": "render"
+      },
+      "water": {
+        "fog_start": 0,
+        "fog_end": 38,
+        "fog_color": "#2F5C80",
+        "render_distance_type": "fixed"
+      }
+    }
+  }
+}

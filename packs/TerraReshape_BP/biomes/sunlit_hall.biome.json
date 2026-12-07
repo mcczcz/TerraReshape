@@ -1,0 +1,35 @@
+{
+  "format_version": "1.26.30",
+  "minecraft:biome": {
+    "description": {
+      "identifier": "terrareshape:sunlit_hall"
+    },
+    "components": {
+      "minecraft:climate": {
+        "temperature": 0.8,
+        "downfall": 0.9
+      },
+      "minecraft:surface_builder": {
+        "builder": {
+          "type": "minecraft:overworld",
+          "sea_floor_depth": 7,
+          "sea_floor_material": "minecraft:clay",
+          "foundation_material": "minecraft:stone",
+          "mid_material": "minecraft:clay",
+          "top_material": "minecraft:moss_block",
+          "sea_material": "minecraft:water"
+        }
+      },
+      "minecraft:tags": {
+        "tags": [
+          "overworld",
+          "terrareshape",
+          "terrareshape:sunlit_hall",
+          "caves",
+          "lush_caves",
+          "animal"
+        ]
+      }
+    }
+  }
+}

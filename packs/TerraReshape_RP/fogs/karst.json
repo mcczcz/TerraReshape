@@ -1,0 +1,22 @@
+{
+  "format_version": "1.16.100",
+  "minecraft:fog_settings": {
+    "description": {
+      "identifier": "terrareshape:karst"
+    },
+    "distance": {
+      "air": {
+        "fog_start": 0.4,
+        "fog_end": 0.9,
+        "fog_color": "#C6E0D6",
+        "render_distance_type": "render"
+      },
+      "water": {
+        "fog_start": 0,
+        "fog_end": 24,
+        "fog_color": "#236C63",
+        "render_distance_type": "fixed"
+      }
+    }
+  }
+}

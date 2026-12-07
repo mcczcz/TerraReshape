@@ -1,0 +1,29 @@
+{
+  "format_version": 2,
+  "header": {
+    "name": "TerraReshape Biome Colors",
+    "description": "Grass, foliage, water and fog palettes for TerraReshape.",
+    "uuid": "19985408-96a1-42a6-a1ae-23f590a8e98a",
+    "version": [
+      1,
+      1,
+      0
+    ],
+    "min_engine_version": [
+      1,
+      26,
+      30
+    ]
+  },
+  "modules": [
+    {
+      "type": "resources",
+      "uuid": "8587e6ab-b47b-4231-85e0-11759dc79ef9",
+      "version": [
+        1,
+        1,
+        0
+      ]
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "format_version": "1.21.120",
+  "minecraft:client_biome": {
+    "description": {
+      "identifier": "terrareshape:caldera"
+    },
+    "components": {
+      "minecraft:grass_appearance": {
+        "color": "#7A6F5A"
+      },
+      "minecraft:foliage_appearance": {
+        "color": "#5E5446"
+      },
+      "minecraft:water_appearance": {
+        "surface_color": "#5A6470"
+      },
+      "minecraft:fog_appearance": {
+        "fog_identifier": "terrareshape:caldera"
+      },
+      "minecraft:precipitation": {
+        "ash": 0.05
+      },
+      "minecraft:ambient_sounds": {
+        "loop": "ambient.basalt_deltas.loop"
+      }
+    }
+  }
+}

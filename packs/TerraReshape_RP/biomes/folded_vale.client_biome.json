@@ -1,0 +1,22 @@
+{
+  "format_version": "1.21.120",
+  "minecraft:client_biome": {
+    "description": {
+      "identifier": "terrareshape:folded_vale"
+    },
+    "components": {
+      "minecraft:grass_appearance": {
+        "color": "#86C25A"
+      },
+      "minecraft:foliage_appearance": {
+        "color": "#62A548"
+      },
+      "minecraft:water_appearance": {
+        "surface_color": "#3F86C4"
+      },
+      "minecraft:fog_appearance": {
+        "fog_identifier": "terrareshape:folded_vale"
+      }
+    }
+  }
+}

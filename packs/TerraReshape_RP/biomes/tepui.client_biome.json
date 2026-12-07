@@ -1,0 +1,22 @@
+{
+  "format_version": "1.21.120",
+  "minecraft:client_biome": {
+    "description": {
+      "identifier": "terrareshape:tepui"
+    },
+    "components": {
+      "minecraft:grass_appearance": {
+        "color": "#4FA860"
+      },
+      "minecraft:foliage_appearance": {
+        "color": "#2F8A55"
+      },
+      "minecraft:water_appearance": {
+        "surface_color": "#3BA6A0"
+      },
+      "minecraft:fog_appearance": {
+        "fog_identifier": "terrareshape:tepui"
+      }
+    }
+  }
+}

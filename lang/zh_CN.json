@@ -2,6 +2,7 @@
     "mod.loaded": "模组已加载",
     "mod.enabled": "模组已启用",
     "biomes.hook_failed": "主世界群系与地貌联动未能启用，请检查地形与气候 Hook。",
+    "biomes.missing_provinces": "世界未注册以下地貌群系，将沿用原有群系选择：{}。请检查世界是否启用了 TerraReshape Biomes 行为包。",
     "biomes.source_in_use": "主世界群系源仍被其他生成器包装器持有，无法安全卸载。",
     "mod.unloaded": "模组已卸载",
     "config.not_found": "配置文件未找到，正在创建新文件: {}",

@@ -1,0 +1,22 @@
+{
+  "format_version": "1.21.120",
+  "minecraft:client_biome": {
+    "description": {
+      "identifier": "terrareshape:cuesta"
+    },
+    "components": {
+      "minecraft:grass_appearance": {
+        "color": "#A0B25A"
+      },
+      "minecraft:foliage_appearance": {
+        "color": "#7F9A42"
+      },
+      "minecraft:water_appearance": {
+        "surface_color": "#4A88B8"
+      },
+      "minecraft:fog_appearance": {
+        "fog_identifier": "terrareshape:cuesta"
+      }
+    }
+  }
+}

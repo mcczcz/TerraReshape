@@ -204,6 +204,8 @@ MacroTerrainEval terrainBeforeRivers(
         // 原版只参与最后的混合，不作为各地貌的基面。
         auto const sample = sampleInlandLandforms(worldBlockX, worldBlockZ, worldSeed, config.landforms, hScale, noises);
         LandformWeights const& weights = sample.weights;
+        if (inlandMask >= 0.5f) out.biome.province = dominantLandform(weights);
+        float dominantWeight = 0;
         out.landforms                  = weights;
         out.cells                      = sample;
 
@@ -235,6 +237,18 @@ MacroTerrainEval terrainBeforeRivers(
             out.biome.badlands += coverage * shape.badlands;
             out.biome.gully += coverage * shape.gullyWall;
             out.biome.playa += coverage * shape.deposits.playa;
+            if (cell.kind == out.biome.province && cell.weight > dominantWeight) {
+                dominantWeight = cell.weight;
+                out.biome.subform = shape.subform;
+                out.biome.variant = shape.variant;
+            }
+            if (cell.kind == Landform::Folded) {
+                out.biome.foldRidge += coverage * 2 * shape.rugged;
+                out.biome.foldDip += coverage * shape.foldDip;
+            }
+            out.biome.moraine += coverage * shape.moraine;
+            out.biome.sinkholeFloor += coverage * shape.sinkholeFloor;
+            out.biome.tepuiTop += coverage * shape.tepuiTop;
             auto const profile = heightProfile(cell.kind);
             float const w = cell.weight * gate * profile.strength;
             float targetY = landformTargetY(cell, shape, profile.baseY, regionalY, presence, peakY,
@@ -333,6 +347,17 @@ MacroTerrainEval terrainBeforeRivers(
         float const landJag  = vanillaJag * jagKeep + jagSignal * jagBoost;
         newJag               = noise::lerp(vanillaJag, landJag, inlandMask);
 
+        float const plain = inlandMask * sample.plainWeight;
+        if (plain > 0) {
+            // 地势在河网选线之前收平。宽缓的基面随区域起伏，留下浅洼和低丘。
+            float const plainY = 77 + regionalY * 0.32f
+                + 4 * noise::perlin2D(wx / 240, wz / 240, noise::deriveSeed(worldSeed, 0xA110B1u));
+            newOffset = noise::lerp(newOffset, yToOffset(plainY), plain);
+            newFactor = noise::lerp(newFactor, std::max(newFactor, 640.0f), plain);
+            newJag *= 1 - plain;
+            if (plain >= 0.65f) out.biome.plainBiome = sample.plainBiome;
+        }
+
         out.macroElevation = strength * regionalY / kBlocksPerOffset;
         out.landformDelta  = strength * (targetOffset - vanillaOffset);
         out.canyonCut      = canyonCut;
@@ -340,7 +365,12 @@ MacroTerrainEval terrainBeforeRivers(
 
     CoastShape const coast = evaluateCoast(worldBlockX, worldBlockZ, worldSeed, vanillaOffset, config.coast, config.ocean,
                                            hScale, noises);
-    out.coast              = coast.weights;
+    out.coast = coast.weights;
+    auto const dominant = std::max_element(coast.weights.begin(), coast.weights.end());
+    auto const style = static_cast<size_t>(dominant - coast.weights.begin());
+    out.biome.coastStyle = static_cast<CoastStyle>(style);
+    out.biome.coastFeature = coast.footprints[style];
+    out.biome.lagoon = coast.lagoon;
     out.biome.fjord = coast.weights[static_cast<size_t>(CoastStyle::Fjord)];
     out.gates.coastKeep = 1 - coast.carveMix;
     out.sculpt.surfErosion = noise::clamp01(coast.surfErosion);
@@ -378,6 +408,7 @@ MacroTerrainEval terrainBeforeRivers(
     if (config.decoration.enabled) {
         LakeColumn const lake = lakeAt(worldBlockX, worldBlockZ, worldSeed, config.decoration.tarnChance, noises);
         if (lake.level) {
+            out.biome.lakeShore = lake.nearShore;
             if (lake.interior) out.biome.waterY = static_cast<float>(lake.level);
             out.gates.lakeKeep = 1 - lake.bank;
             sculptKeep *= out.gates.lakeKeep;
@@ -483,6 +514,8 @@ MacroTerrainEval evaluateOverworldMacro(
     if (river.influence > 0.0f) {
         out.gates.riverKeep = 1 - river.center;
         out.biome.river = river.influence;
+        out.biome.oxbow = river.oxbow;
+        out.biome.terrace = river.terrace;
         out.reshapedOffset = yToOffset(river.surfaceY);
         out.reshapedJag *= out.gates.riverKeep;
         out.reshapedFactor = noise::lerp(out.reshapedFactor, std::max(out.reshapedFactor, 640.0f), river.center);
@@ -654,7 +687,7 @@ bool applyTerrainPreset(Config& config, std::string_view presetName) {
         config.preset         = "grand";
         ow.continentScale     = 1.0f;
         ow.elevationAmplitude = 0.05f;
-        ow.viewReliefBlocks   = 52.0f;
+        ow.viewReliefBlocks   = 35.0f;
         ow.jaggednessBoost    = 0.06f;
         ow.mountainFactor     = 0.85f;
         ow.canyonDepth        = 0.12f;

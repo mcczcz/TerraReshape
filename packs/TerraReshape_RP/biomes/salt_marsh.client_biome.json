@@ -1,0 +1,22 @@
+{
+  "format_version": "1.21.120",
+  "minecraft:client_biome": {
+    "description": {
+      "identifier": "terrareshape:salt_marsh"
+    },
+    "components": {
+      "minecraft:grass_appearance": {
+        "color": "#8AA860"
+      },
+      "minecraft:foliage_appearance": {
+        "color": "#6A8A48"
+      },
+      "minecraft:water_appearance": {
+        "surface_color": "#4FA0A0"
+      },
+      "minecraft:fog_appearance": {
+        "fog_identifier": "terrareshape:salt_marsh"
+      }
+    }
+  }
+}

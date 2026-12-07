@@ -1,0 +1,25 @@
+{
+  "format_version": "1.21.120",
+  "minecraft:client_biome": {
+    "description": {
+      "identifier": "terrareshape:glacier"
+    },
+    "components": {
+      "minecraft:grass_appearance": {
+        "color": "#A9C4B8"
+      },
+      "minecraft:foliage_appearance": {
+        "color": "#7FA39A"
+      },
+      "minecraft:water_appearance": {
+        "surface_color": "#6FC3D9"
+      },
+      "minecraft:fog_appearance": {
+        "fog_identifier": "terrareshape:glacier"
+      },
+      "minecraft:sky_color": {
+        "sky_color": "#A8CCF5"
+      }
+    }
+  }
+}

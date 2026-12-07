@@ -1,0 +1,25 @@
+{
+  "format_version": "1.21.120",
+  "minecraft:client_biome": {
+    "description": {
+      "identifier": "terrareshape:salt_flat"
+    },
+    "components": {
+      "minecraft:grass_appearance": {
+        "color": "#C3B78A"
+      },
+      "minecraft:foliage_appearance": {
+        "color": "#A89A6A"
+      },
+      "minecraft:water_appearance": {
+        "surface_color": "#8FC7C9"
+      },
+      "minecraft:fog_appearance": {
+        "fog_identifier": "terrareshape:salt_flat"
+      },
+      "minecraft:sky_color": {
+        "sky_color": "#A9CBF2"
+      }
+    }
+  }
+}

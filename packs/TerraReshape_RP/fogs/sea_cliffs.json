@@ -1,0 +1,22 @@
+{
+  "format_version": "1.16.100",
+  "minecraft:fog_settings": {
+    "description": {
+      "identifier": "terrareshape:sea_cliffs"
+    },
+    "distance": {
+      "air": {
+        "fog_start": 0.73,
+        "fog_end": 1,
+        "fog_color": "#D0DEE8",
+        "render_distance_type": "render"
+      },
+      "water": {
+        "fog_start": 0,
+        "fog_end": 38,
+        "fog_color": "#254F7A",
+        "render_distance_type": "fixed"
+      }
+    }
+  }
+}

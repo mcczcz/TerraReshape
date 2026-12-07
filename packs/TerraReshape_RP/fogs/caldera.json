@@ -1,0 +1,22 @@
+{
+  "format_version": "1.16.100",
+  "minecraft:fog_settings": {
+    "description": {
+      "identifier": "terrareshape:caldera"
+    },
+    "distance": {
+      "air": {
+        "fog_start": 0.12,
+        "fog_end": 0.68,
+        "fog_color": "#B98A6E",
+        "render_distance_type": "render"
+      },
+      "water": {
+        "fog_start": 0,
+        "fog_end": 24,
+        "fog_color": "#394047",
+        "render_distance_type": "fixed"
+      }
+    }
+  }
+}

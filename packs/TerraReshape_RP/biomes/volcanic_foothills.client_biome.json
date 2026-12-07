@@ -1,0 +1,22 @@
+{
+  "format_version": "1.21.120",
+  "minecraft:client_biome": {
+    "description": {
+      "identifier": "terrareshape:volcanic_foothills"
+    },
+    "components": {
+      "minecraft:grass_appearance": {
+        "color": "#5FB040"
+      },
+      "minecraft:foliage_appearance": {
+        "color": "#3E9A30"
+      },
+      "minecraft:water_appearance": {
+        "surface_color": "#3F80B8"
+      },
+      "minecraft:fog_appearance": {
+        "fog_identifier": "terrareshape:volcanic_foothills"
+      }
+    }
+  }
+}

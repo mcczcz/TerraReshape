@@ -1,0 +1,22 @@
+{
+  "format_version": "1.21.120",
+  "minecraft:client_biome": {
+    "description": {
+      "identifier": "terrareshape:sea_cliffs"
+    },
+    "components": {
+      "minecraft:grass_appearance": {
+        "color": "#82B467"
+      },
+      "minecraft:foliage_appearance": {
+        "color": "#5E9450"
+      },
+      "minecraft:water_appearance": {
+        "surface_color": "#3A7CC0"
+      },
+      "minecraft:fog_appearance": {
+        "fog_identifier": "terrareshape:sea_cliffs"
+      }
+    }
+  }
+}

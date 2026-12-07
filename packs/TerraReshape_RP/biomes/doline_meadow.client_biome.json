@@ -1,0 +1,22 @@
+{
+  "format_version": "1.21.120",
+  "minecraft:client_biome": {
+    "description": {
+      "identifier": "terrareshape:doline_meadow"
+    },
+    "components": {
+      "minecraft:grass_appearance": {
+        "color": "#4FBF6A"
+      },
+      "minecraft:foliage_appearance": {
+        "color": "#2FA35A"
+      },
+      "minecraft:water_appearance": {
+        "surface_color": "#3AB0A5"
+      },
+      "minecraft:fog_appearance": {
+        "fog_identifier": "terrareshape:doline_meadow"
+      }
+    }
+  }
+}

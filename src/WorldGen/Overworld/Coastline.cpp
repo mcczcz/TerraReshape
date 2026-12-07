@@ -164,11 +164,13 @@ CoastShape evaluateShore(
                                    * (1.0f - noise::smoothstep(-0.49f, -0.45f, c));
                 target = noise::lerp(vanillaY, kSeaLevelY - 3.0f, lagoon);
                 target = noise::lerp(target, kSeaLevelY + 3.5f, bar);
+                out.lagoon += cover * lagoon;
                 out.cove += cover;
             } else {
                 target = kSeaLevelY + 2.8f + 0.54f * (vanillaY - kSeaLevelY) + 2.8f * drift;
                 out.dunes += cover;
             }
+            out.footprints[static_cast<size_t>(style)] += cover;
             delta += cover * (target - vanillaY) / kBlocksPerOffset;
             break;
         }
@@ -179,6 +181,7 @@ CoastShape evaluateShore(
             float const landSide = noise::smoothstep(front, front + 0.028f, c);
             float const inlandFade = (1.0f - noise::smoothstep(-0.38f, -0.22f, c)) * (1.0f - riverKeep);
             float const cliff = w * headland * landSide * inlandFade;
+            out.footprints[static_cast<size_t>(style)] += cliff;
             delta  += cliff * cfg.cliffHeight * amp;
             rugged += cliff * 0.6f;
             out.surfErosion += cliff * (1.0f - noise::smoothstep(-0.49f, -0.43f, c))
@@ -195,6 +198,7 @@ CoastShape evaluateShore(
             // 海蚀柱与离岸小岛：只在海平面以下的浅海带抬升，深海保持原状。
             float const seaBand = noise::smoothstep(-0.80f, -0.70f, c) * (1.0f - noise::smoothstep(-0.515f, -0.505f, c))
                                 * (1.0f - riverKeep);
+            out.footprints[static_cast<size_t>(style)] += w * seaBand;
             if (seaBand > 1e-4f) {
                 float const lift   = stackLift(sx, sz, vanillaY, amp, w, seed, cfg);
                 float const island = w * islandLift(sx, sz, vanillaY, seed);
@@ -224,6 +228,7 @@ CoastShape evaluateShore(
                 vanillaY,
                 noise::smoothstep(-0.15f, 0.20f, c)
             );
+            out.footprints[static_cast<size_t>(style)] += w * zone;
             delta     += w * 0.14f * amp * bank;
             carveMix  += w * line * zone;
             carveYSum += w * line * zone * floorY;
@@ -276,13 +281,15 @@ CoastShape evaluateOcean(double x, double z, uint64_t worldSeed, float vanillaY,
             float const cone = std::pow(1.0f - d, 1.2f);
             float const summit = island ? noise::lerp(85.0f, 112.0f, unit(cell.hash, 3u))
                                         : noise::lerp(40.0f, 56.0f, unit(cell.hash, 3u));
+            out.footprints[static_cast<size_t>(style)] += cell.weight * cone;
             delta = cone * std::max(0.0f, summit - vanillaY);
             break;
         }
         case CoastStyle::Atoll: {
             float const radius = 0.17f + 0.04f * unit(cell.hash, 2u);
             float const d = outlineDistance(dx, dz, radius * 1.18, radius * 0.86, cell.hash, 0.40f, 1.40f);
-            if (d >= 1.40f || d <= 0.60f) break;
+            out.footprints[static_cast<size_t>(style)] += cell.weight * (1 - noise::smoothstep(1.05f, 1.4f, d));
+            if (d >= 1.40f) break;
             float const shoal = noise::perlin2D(dx * 18.0, dz * 18.0, cell.hash);
             float const ring = 1.0f - noise::smootherstep(0.055f, 0.30f + 0.10f * shoal, std::abs(d - 1.0f));
 
@@ -295,7 +302,10 @@ CoastShape evaluateOcean(double x, double z, uint64_t worldSeed, float vanillaY,
             float const pass = noise::smoothstep(0.0f, 0.35f, static_cast<float>(along))
                              * (1.0f - noise::smoothstep(0.10f, 0.30f, static_cast<float>(std::abs(across - bend))));
             float const rimY = kSeaLevelY + 1.0f + 3.0f * shoal;
-            delta = ring * (1.0f - pass) * std::max(0.0f, rimY - vanillaY);
+            float const lagoon = 1.0f - noise::smoothstep(0.86f, 1.12f, d);
+            float const lagoonBed = kSeaLevelY - 6.0f + 2.0f * shoal;
+            delta = (1.0f - pass) * std::max(lagoon * std::max(0.0f, lagoonBed - vanillaY),
+                                              ring * std::max(0.0f, rimY - vanillaY));
             break;
         }
         case CoastStyle::Trench: {
@@ -304,6 +314,7 @@ CoastShape evaluateOcean(double x, double z, uint64_t worldSeed, float vanillaY,
             double const v = dz * std::cos(angle) - dx * std::sin(angle);
             float const bend = 0.055f * noise::perlin2D(v * 5.0, 0.0, noise::deriveSeed(seed, cell.hash));
             float const cut = 1.0f - noise::smootherstep(0.018f, 0.115f, static_cast<float>(std::abs(u + bend)));
+            out.footprints[static_cast<size_t>(style)] += cell.weight * cut;
             delta = cut * std::min(0.0f, -40.0f - vanillaY);
             break;
         }
@@ -328,9 +339,11 @@ CoastShape evaluateCoast(
     if (mix >= 1.0f) return deep;
     CoastShape shore = evaluateShore(x, z, seed, vanillaOffset, cfg, scale, noises, riverKeep);
     for (size_t i = 0; i < shore.weights.size(); ++i) {
+        shore.footprints[i] = noise::lerp(shore.footprints[i], deep.footprints[i], mix);
         shore.weights[i] = noise::lerp(shore.weights[i], deep.weights[i], mix);
     }
     shore.offsetDelta = noise::lerp(shore.offsetDelta, deep.offsetDelta, mix);
+    shore.lagoon *= 1.0f - mix;
     shore.rugged *= 1.0f - mix;
     shore.surfErosion *= 1.0f - mix;
     shore.carveMix *= 1.0f - mix;

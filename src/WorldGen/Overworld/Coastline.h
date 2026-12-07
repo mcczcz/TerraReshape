@@ -19,6 +19,8 @@ using CoastWeights = std::array<float, kCoastStyleCount>;
 
 struct CoastShape {
     float        cove = 0.0f;
+    CoastWeights footprints{}; // 每种风格实际塑形的位置，区别于整片分区的权重。
+    float lagoon{};
     float        dunes{}, platform{};
     float        surfErosion = 0.0f; // 迎浪崖面和实际海蚀柱的覆盖度
     float        offsetDelta = 0.0f; // 叠加到 offset 的增量：海崖抬升、海蚀柱与小岛、峡湾两岸抬升

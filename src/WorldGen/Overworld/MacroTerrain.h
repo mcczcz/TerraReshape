@@ -21,6 +21,14 @@ struct DensitySculptProbe {
 };
 
 struct BiomeTerrain {
+    Landform province{Landform::Vanilla};
+    PlainBiome plainBiome{};
+    Subform subform{Subform::Ordinary};
+    uint32_t variant{};
+    CoastStyle coastStyle{CoastStyle::Vanilla};
+    float coastFeature{}, lagoon{}, foldRidge{}, foldDip{}, moraine{}, sinkholeFloor{}, tepuiTop{};
+    float oxbow{}, terrace{};
+    bool lakeShore{};
     float offset{}, factor{}, uplift{}, mountain{}, plateau{}, karst{}, basin{}, fjord{}, fjordCut{};
     float volcanic{}, crater{}, glacier{}, badlands{}, gully{}, river{}, waterY{}, playa{};
 };

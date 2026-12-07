@@ -1,0 +1,22 @@
+{
+  "format_version": "1.21.120",
+  "minecraft:client_biome": {
+    "description": {
+      "identifier": "terrareshape:floodplain"
+    },
+    "components": {
+      "minecraft:grass_appearance": {
+        "color": "#84C458"
+      },
+      "minecraft:foliage_appearance": {
+        "color": "#62A646"
+      },
+      "minecraft:water_appearance": {
+        "surface_color": "#3F80C0"
+      },
+      "minecraft:fog_appearance": {
+        "fog_identifier": "terrareshape:floodplain"
+      }
+    }
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "format_version": "1.16.100",
+  "minecraft:fog_settings": {
+    "description": {
+      "identifier": "terrareshape:oxbow_wetland"
+    },
+    "distance": {
+      "air": {
+        "fog_start": 0.4,
+        "fog_end": 0.9,
+        "fog_color": "#C4D4C0",
+        "render_distance_type": "render"
+      },
+      "water": {
+        "fog_start": 0,
+        "fog_end": 24,
+        "fog_color": "#304E3A",
+        "render_distance_type": "fixed"
+      }
+    }
+  }
+}

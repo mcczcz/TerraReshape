@@ -1,0 +1,22 @@
+{
+  "format_version": "1.16.100",
+  "minecraft:fog_settings": {
+    "description": {
+      "identifier": "terrareshape:butte"
+    },
+    "distance": {
+      "air": {
+        "fog_start": 0.4,
+        "fog_end": 0.9,
+        "fog_color": "#EBC9A0",
+        "render_distance_type": "render"
+      },
+      "water": {
+        "fog_start": 0,
+        "fog_end": 24,
+        "fog_color": "#436570",
+        "render_distance_type": "fixed"
+      }
+    }
+  }
+}

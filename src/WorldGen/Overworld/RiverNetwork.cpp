@@ -354,6 +354,8 @@ RiverColumn sampleNetwork(std::shared_ptr<Config const> const& config, Overworld
         float const banks = 1.0f - noise::smootherstep(1.95f, 3.2f, r);
         float const channel = 1.0f - noise::smootherstep(0.30f, 1.15f, r);
         float const center = gate * (1.0f - noise::smootherstep(0.22f, 0.72f, r));
+        result.oxbow = std::max(result.oxbow, oldChannel);
+        result.terrace = std::max(result.terrace, bench);
         result.center = std::max(result.center, center);
         float const valley = noise::clamp01(1.0f - r / 1.65f);
         float const influence = noise::lerp(banks, valley, steep);

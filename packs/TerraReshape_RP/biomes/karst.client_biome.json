@@ -1,0 +1,22 @@
+{
+  "format_version": "1.21.120",
+  "minecraft:client_biome": {
+    "description": {
+      "identifier": "terrareshape:karst"
+    },
+    "components": {
+      "minecraft:grass_appearance": {
+        "color": "#5AB56F"
+      },
+      "minecraft:foliage_appearance": {
+        "color": "#369964"
+      },
+      "minecraft:water_appearance": {
+        "surface_color": "#38A99C"
+      },
+      "minecraft:fog_appearance": {
+        "fog_identifier": "terrareshape:karst"
+      }
+    }
+  }
+}

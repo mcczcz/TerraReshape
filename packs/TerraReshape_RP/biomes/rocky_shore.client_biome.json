@@ -1,0 +1,19 @@
+{
+  "format_version": "1.21.120",
+  "minecraft:client_biome": {
+    "description": {
+      "identifier": "terrareshape:rocky_shore"
+    },
+    "components": {
+      "minecraft:grass_appearance": {
+        "color": "#8AA478"
+      },
+      "minecraft:water_appearance": {
+        "surface_color": "#3A88B8"
+      },
+      "minecraft:fog_appearance": {
+        "fog_identifier": "terrareshape:rocky_shore"
+      }
+    }
+  }
+}

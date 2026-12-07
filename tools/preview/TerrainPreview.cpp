@@ -36,6 +36,15 @@ ProvinceClimate sampleProvinceClimate(OverworldNoises3d const& input, uint64_t s
             1.0f - noise::smoothstep(-0.56f, -0.49f, vanillaOffsetAt(input, static_cast<int>(x), static_cast<int>(z)))};
 }
 
+PlainBiome nativePlainAt(OverworldNoises3d const& input, int x, int z, uint64_t seed) noexcept {
+    // 离线预览没有 BDS 群系源，只近似低地分布。游戏生成时直接读取原版群系 ID。
+    auto const offset = vanillaOffsetAt(input, x, z);
+    if (offset < -0.46f || offset > -0.20f) return PlainBiome::None;
+    auto const climate = sampleProvinceClimate(input, seed, x, z);
+    if (climate.inlandRelief > 0.55f || climate.wet > 0.70f || climate.hotDry > 0.70f) return PlainBiome::None;
+    return climate.cold > 0.70f ? PlainBiome::Snow : PlainBiome::Grass;
+}
+
 } // namespace terra_reshape::worldgen
 
 namespace {

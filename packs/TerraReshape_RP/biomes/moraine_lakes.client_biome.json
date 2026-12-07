@@ -1,0 +1,22 @@
+{
+  "format_version": "1.21.120",
+  "minecraft:client_biome": {
+    "description": {
+      "identifier": "terrareshape:moraine_lakes"
+    },
+    "components": {
+      "minecraft:grass_appearance": {
+        "color": "#7FAF6A"
+      },
+      "minecraft:foliage_appearance": {
+        "color": "#5A8E5A"
+      },
+      "minecraft:water_appearance": {
+        "surface_color": "#3C7FA8"
+      },
+      "minecraft:fog_appearance": {
+        "fog_identifier": "terrareshape:moraine_lakes"
+      }
+    }
+  }
+}

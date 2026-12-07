@@ -1,0 +1,22 @@
+{
+  "format_version": "1.21.120",
+  "minecraft:client_biome": {
+    "description": {
+      "identifier": "terrareshape:fjord"
+    },
+    "components": {
+      "minecraft:grass_appearance": {
+        "color": "#6A9070"
+      },
+      "minecraft:foliage_appearance": {
+        "color": "#3D6A55"
+      },
+      "minecraft:water_appearance": {
+        "surface_color": "#23506F"
+      },
+      "minecraft:fog_appearance": {
+        "fog_identifier": "terrareshape:fjord"
+      }
+    }
+  }
+}

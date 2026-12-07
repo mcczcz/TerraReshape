@@ -73,7 +73,8 @@ LakeColumn lakeAt(int x, int z, uint64_t seed, int chance, OverworldNoises3d con
     if (level < 71 || level > 220) return {};
     float const depth = 8.0f + 12.0f * draw(5);
     float const bed = level - depth + (depth + 3.0f) * noise::smootherstep(0.45f, 1.0f, d);
-    return {level, bed, 1.0f - noise::smootherstep(1.12f, outerBank, d), d < 1.0f};
+    return {level, bed, 1.0f - noise::smootherstep(1.12f, outerBank, d), d < 1.0f,
+            d <= 1.0f || std::hypot(float(x - cx), float(z - cz)) * (1.0f - 1.0f / d) <= 12.0f};
 }
 
 } // namespace terra_reshape::worldgen

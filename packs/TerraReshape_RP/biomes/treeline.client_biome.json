@@ -1,0 +1,22 @@
+{
+  "format_version": "1.21.120",
+  "minecraft:client_biome": {
+    "description": {
+      "identifier": "terrareshape:treeline"
+    },
+    "components": {
+      "minecraft:grass_appearance": {
+        "color": "#789A5E"
+      },
+      "minecraft:foliage_appearance": {
+        "color": "#4A6E4C"
+      },
+      "minecraft:water_appearance": {
+        "surface_color": "#44799E"
+      },
+      "minecraft:fog_appearance": {
+        "fog_identifier": "terrareshape:treeline"
+      }
+    }
+  }
+}

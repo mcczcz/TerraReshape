@@ -1,0 +1,22 @@
+{
+  "format_version": "1.16.100",
+  "minecraft:fog_settings": {
+    "description": {
+      "identifier": "terrareshape:abyssal_trench"
+    },
+    "distance": {
+      "air": {
+        "fog_start": 0.12,
+        "fog_end": 0.68,
+        "fog_color": "#95ABBA",
+        "render_distance_type": "render"
+      },
+      "water": {
+        "fog_start": 0,
+        "fog_end": 9,
+        "fog_color": "#0E2236",
+        "render_distance_type": "fixed"
+      }
+    }
+  }
+}

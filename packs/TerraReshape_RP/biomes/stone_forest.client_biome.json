@@ -1,0 +1,22 @@
+{
+  "format_version": "1.21.120",
+  "minecraft:client_biome": {
+    "description": {
+      "identifier": "terrareshape:stone_forest"
+    },
+    "components": {
+      "minecraft:grass_appearance": {
+        "color": "#A2B36A"
+      },
+      "minecraft:foliage_appearance": {
+        "color": "#7F9A4E"
+      },
+      "minecraft:water_appearance": {
+        "surface_color": "#4C9AA8"
+      },
+      "minecraft:fog_appearance": {
+        "fog_identifier": "terrareshape:stone_forest"
+      }
+    }
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "format_version": "1.21.120",
+  "minecraft:client_biome": {
+    "description": {
+      "identifier": "terrareshape:dune_coast"
+    },
+    "components": {
+      "minecraft:grass_appearance": {
+        "color": "#B8BC78"
+      },
+      "minecraft:foliage_appearance": {
+        "color": "#98A058"
+      },
+      "minecraft:water_appearance": {
+        "surface_color": "#3FA0D0"
+      },
+      "minecraft:fog_appearance": {
+        "fog_identifier": "terrareshape:dune_coast"
+      }
+    }
+  }
+}

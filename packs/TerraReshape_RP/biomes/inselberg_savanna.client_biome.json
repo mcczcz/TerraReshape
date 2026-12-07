@@ -1,0 +1,19 @@
+{
+  "format_version": "1.21.120",
+  "minecraft:client_biome": {
+    "description": {
+      "identifier": "terrareshape:inselberg_savanna"
+    },
+    "components": {
+      "minecraft:grass_appearance": {
+        "color": "#BFB75A"
+      },
+      "minecraft:foliage_appearance": {
+        "color": "#A8A040"
+      },
+      "minecraft:fog_appearance": {
+        "fog_identifier": "terrareshape:inselberg_savanna"
+      }
+    }
+  }
+}

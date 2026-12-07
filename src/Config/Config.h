@@ -12,7 +12,7 @@ struct OverworldMacroConfig {
     bool  enabled             = true;
     float continentScale      = 1.0f;
     float elevationAmplitude  = 0.12f;
-    float viewReliefBlocks    = 52.0f;
+    float viewReliefBlocks    = 35.0f;
     float jaggednessBoost     = 0.06f;
     float mountainFactor      = 0.65f;
     float canyonDepth         = 0.25f;
@@ -27,7 +27,7 @@ struct LandformConfig {
     bool  enabled             = true;
     int   provinceSize        = 1400;
     int   blendWidth          = 250;
-    float vanillaWeight       = 1.0f;
+    float vanillaWeight       = 4.0f;
     float hillsWeight         = 3.0f;
     float plateauWeight       = 2.0f;
     float alpineWeight        = 2.0f;

@@ -1,0 +1,28 @@
+{
+  "format_version": "1.21.120",
+  "minecraft:client_biome": {
+    "description": {
+      "identifier": "terrareshape:volcano"
+    },
+    "components": {
+      "minecraft:grass_appearance": {
+        "color": "#8E9473"
+      },
+      "minecraft:foliage_appearance": {
+        "color": "#6F7558"
+      },
+      "minecraft:water_appearance": {
+        "surface_color": "#5A7280"
+      },
+      "minecraft:fog_appearance": {
+        "fog_identifier": "terrareshape:volcano"
+      },
+      "minecraft:sky_color": {
+        "sky_color": "#A8B0BC"
+      },
+      "minecraft:precipitation": {
+        "white_ash": 0.02
+      }
+    }
+  }
+}

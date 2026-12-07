@@ -1,0 +1,22 @@
+{
+  "format_version": "1.16.100",
+  "minecraft:fog_settings": {
+    "description": {
+      "identifier": "terrareshape:badlands_gully"
+    },
+    "distance": {
+      "air": {
+        "fog_start": 0.4,
+        "fog_end": 0.9,
+        "fog_color": "#E8C9A2",
+        "render_distance_type": "render"
+      },
+      "water": {
+        "fog_start": 0,
+        "fog_end": 24,
+        "fog_color": "#3C5B6A",
+        "render_distance_type": "fixed"
+      }
+    }
+  }
+}

@@ -25,7 +25,7 @@
         // 全局缓丘振幅（offset 单位），原版分区不叠加。
         "elevationAmplitude": 0.12,
         // 视距尺度起伏的振幅（方块），在 200–600 格波段生成连贯起伏；局部振幅限制在 30–60 格，0 关闭。
-        "viewReliefBlocks": 52.0,
+        "viewReliefBlocks": 35.0,
         // 高山脊线上额外叠加的崎岖度；原版 jag 始终保留。
         "jaggednessBoost": 0.06,
         // 崎岖地貌（高山、峰林）的 factor 倍率。小于 1 让 3D 噪声更明显、山体更陡峭破碎；台地、盆地会自动略微提高 factor。
@@ -47,8 +47,8 @@
         "provinceSize": 1400,
         "blendWidth": 250,
         // 各地貌的相对权重，设为 0 即不参与主地貌分配；全部为 0 等同原版。
-        // vanilla 为不做任何改动的原版对照区。
-        "vanillaWeight": 1.0,
+        // vanilla 增加原版分区。平原、向日葵平原和雪原的低地腹地平缓过渡到周边地貌。
+        "vanillaWeight": 4.0,
         "hillsWeight": 3.0,
         "plateauWeight": 2.0,
         "alpineWeight": 2.0,

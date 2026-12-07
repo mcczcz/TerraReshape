@@ -1,9 +1,11 @@
 #include "WorldGen/Overworld/TerrainBiomes.h"
+#include "WorldGen/Overworld/TerrainBiome.h"
 
 #include "Config/ConfigManager.h"
 #include "Core/Noise/Noise.h"
 #include "WorldGen/Overworld/MacroTerrain.h"
 #include "WorldGen/Overworld/CaveOverhaul.h"
+#include "mod/Global.h"
 #include "ll/api/memory/Hook.h"
 #include "mc/world/level/ILevel.h"
 #include "mc/world/level/biome/Biome.h"
@@ -33,16 +35,7 @@ using Entry = ChunkLocalNoiseCache::CacheEntry;
 using Volume = ChunkVolume::VolumeOf<Biome>;
 using Snapshot = std::shared_ptr<Config const>;
 
-enum class Kind {
-    Meadow, Grove, Pine, Stony, Jagged, Frozen, SnowSlope, Mesa, Eroded, Wooded, SnowTaiga, IceRiver,
-    Shore, Bamboo, Jungle, Lush, Dripstone, Swamp, Mangrove, Gravel, Original
-};
-constexpr std::array names{
-    "meadow", "grove", "mega_taiga", "stony_peaks", "jagged_peaks", "frozen_peaks", "snowy_slopes",
-    "mesa", "mesa_bryce", "mesa_plateau_stone", "cold_taiga", "frozen_river", "stone_beach",
-    "bamboo_jungle", "jungle", "lush_caves", "dripstone_caves", "swampland", "mangrove_swamp", "extreme_hills_mutated"
-};
-static_assert(names.size() == static_cast<size_t>(Kind::Original));
+using Kind = TerrainBiome;
 
 struct World {
     OverworldGeneratorMultinoise& owner;
@@ -55,6 +48,7 @@ struct World {
 class TerrainSource;
 std::mutex gMutex;
 std::unordered_map<ChunkBlenderFactory const*, TerrainSource*> gSources;
+std::atomic_uint64_t gSourceGeneration{};
 std::atomic_bool gEnabled{};
 
 void adjustClimate(Entry& entry, BiomeTerrain const& t) {
@@ -77,7 +71,10 @@ struct Column {
     float caveRegion;
     KarstArchColumn arch;
     std::optional<BreachSite> breach;
+    Kind surface{Kind::Original};
 };
+
+Kind classifySurface(Column const& c, Config const& cfg);
 
 Column columnAt(World const& world, Snapshot const& cfg, int qx, int qz, Entry const* cached = nullptr) {
     auto terrainAt = [&](int x, int z) { return probeBiomeTerrain(cfg, x, z, world.seed, world.noises); };
@@ -89,7 +86,8 @@ Column columnAt(World const& world, Snapshot const& cfg, int qx, int qz, Entry c
         adjustClimate(entry, t);
     }
     float dx = 0, dz = 0;
-    if (t.mountain > 0.2f || t.fjord > 0.2f || t.glacier > 0.2f) {
+    if (t.mountain > 0.2f || t.province == Landform::Volcano || t.province == Landform::Plateau
+        || t.river > 0 || t.fjord > 0.2f || t.glacier > 0.2f) {
         dx = 16.0f * (terrainAt(qx + 1, qz).offset - terrainAt(qx - 1, qz).offset);
         dz = 16.0f * (terrainAt(qx, qz + 1).offset - terrainAt(qx, qz - 1).offset);
     }
@@ -103,26 +101,106 @@ Column columnAt(World const& world, Snapshot const& cfg, int qx, int qz, Entry c
             caveRegion = noise::fbm2D(x / 320.0, z / 320.0, noise::deriveSeed(world.seed, 0xCAFE102ull), 3);
     }
     int const height = estimatePreliminarySurfaceY(entry.offset, entry.factor, world.minY, world.maxY);
-    return {t, entry, x, z, height, std::hypot(dx, dz), dx * world.windX + dz * world.windZ, caveRegion, arch,
+    Column column{t, entry, x, z, height, std::hypot(dx, dz), dx * world.windX + dz * world.windZ, caveRegion, arch,
             BreachSite::sample(cfg, x, z, world.seed, world.noises)};
+    column.surface = classifySurface(column, *cfg);
+    return column;
 }
 
-Kind classify(Column const& c, int y, Config const& cfg, uint64_t seed) {
+Kind classifyCave(Column const& c, int y, Config const& cfg, uint64_t seed) {
     auto const& t = c.terrain;
-    float const temp = c.climate.temperature, wet = c.climate.humidity;
+    float const wet = c.climate.humidity;
     int const depth = c.height - y;
-    if (c.breach && y < c.breach->rimY - 10 && c.breach->opening(c.x, y, c.z) > 0.5f) return Kind::Lush;
+    if (c.breach && y < c.breach->rimY - 10 && c.breach->opening(c.x, y, c.z) > 0.5f) return Kind::SunlitHall;
     if (y >= 64 && depth >= 8 && c.arch.erosionAt(y, static_cast<float>(depth), seed) > 0.5f)
         return wet > 0.25f ? Kind::Lush : Kind::Dripstone;
-    if (depth > 24) {
-        if (t.karst > 0.32f && wet > 0 && c.caveRegion > -0.10f && cfg.caves.enabled
-            && cfg.caves.cavernStrength > 0 && y > std::clamp(cfg.caves.bedrockFloorY, -60, 0)
-            && y < std::min(c.height - std::clamp(cfg.caves.surfaceShellBlocks, 4, 64), 52)
-            && noise::fbm3D(c.x / 96.0, y / 44.0, c.z / 96.0, noise::deriveSeed(seed, 0xCAFE101ull), 3) > 0.18f) {
-            return wet > 0.25f ? Kind::Lush : Kind::Dripstone;
-        }
-        return Kind::Original;
+    if (depth > 24 && t.karst > 0.32f && wet > 0 && c.caveRegion > -0.10f && cfg.caves.enabled
+        && cfg.caves.cavernStrength > 0 && y > std::clamp(cfg.caves.bedrockFloorY, -60, 0)
+        && y < std::min(c.height - std::clamp(cfg.caves.surfaceShellBlocks, 4, 64), 52)
+        && noise::fbm3D(c.x / 96.0, y / 44.0, c.z / 96.0, noise::deriveSeed(seed, 0xCAFE101ull), 3, 2.05f) > 0.18f) {
+        return wet > 0.25f ? Kind::Lush : Kind::KarstCavern;
     }
+    return Kind::Original;
+}
+
+Kind classifySurface(Column const& c, Config const& cfg) {
+    auto const& t = c.terrain;
+    auto const province = t.province;
+    float const altitude = 128.0f * (1.0f + t.offset);
+    float const rock = static_cast<float>(cfg.decoration.rockLineY);
+    float const snow = static_cast<float>(cfg.decoration.snowLineY);
+    bool const gentle = c.slope < 0.6f;
+    if (province == Landform::Alpine && t.lakeShore) return Kind::CirqueTarn;
+    if (province == Landform::Rift && (t.waterY > 0 || altitude < 63)) return Kind::RiftLake;
+    if (t.oxbow > 0.15f) return Kind::OxbowWetland;
+    if (t.lagoon > 0.2f) return Kind::SaltMarsh;
+    if (t.crater > 0.25f) return Kind::Caldera;
+    if (t.volcanic > 0.58f && gentle) return Kind::LavaField;
+    if ((t.glacier > 0.24f || t.subform == Subform::GlacialValley) && altitude >= rock)
+        return Kind::Glacier;
+    if (t.badlands > 0.25f || (province == Landform::Plateau && t.subform == Subform::Badlands))
+        return Kind::BadlandsGully;
+    if (province == Landform::Basin && t.playa > 0.18f && c.climate.temperature > 0.2f && c.climate.humidity < 0)
+        return Kind::SaltFlat;
+    if (t.coastFeature > 0.1f) {
+        switch (t.coastStyle) {
+        case CoastStyle::Cliffs: if (altitude > 64) return Kind::SeaCliffs; break;
+        case CoastStyle::Fjord: if (t.fjord > 0.4f) return Kind::Fjord; break;
+        case CoastStyle::Atoll: return Kind::Atoll;
+        case CoastStyle::Dunes: return Kind::DuneCoast;
+        case CoastStyle::Platform: return Kind::RockyShore;
+        case CoastStyle::Stacks: if (altitude >= 55) return Kind::RockyShore; break;
+        case CoastStyle::VolcanicIsland: if (altitude >= 63) return Kind::VolcanicIsle; break;
+        case CoastStyle::Trench: return Kind::AbyssalTrench;
+        default: break;
+        }
+    }
+    if (gentle && (t.terrace > 0.25f || (altitude < 95 && t.river >= 0.2f && t.river <= 0.5f)))
+        return Kind::Floodplain;
+    if (t.waterY <= 0 && t.river < 0.5f && altitude > 63) {
+        switch (t.plainBiome) {
+        case PlainBiome::Grass: return Kind::Plains;
+        case PlainBiome::Sunflower: return Kind::SunflowerPlains;
+        case PlainBiome::Snow: return Kind::IcePlains;
+        default: break;
+        }
+    }
+    switch (province) {
+    case Landform::Alpine:
+    case Landform::Folded:
+        if (province == Landform::Alpine && ((altitude >= snow && !gentle) || (altitude >= rock && c.slope > 1.2f)))
+            return Kind::AlpineCrags;
+        if (altitude >= rock && altitude < snow && gentle && c.climate.temperature > -0.35f)
+            return Kind::AlpineMeadow;
+        if (altitude >= rock - 25 && altitude < snow) {
+            if (province == Landform::Alpine && !gentle && c.slope <= 1.2f) return Kind::AlpineScree;
+            if (altitude < rock && c.slope < 1.2f) return Kind::Treeline;
+        }
+        if (province == Landform::Folded && gentle && t.foldDip < 0 && t.foldRidge < 0.27f) return Kind::FoldedVale;
+        break;
+    case Landform::Hills:
+    case Landform::Basin:
+        if (t.subform == Subform::Moraine || t.moraine > 0.4f) return Kind::MoraineLakes;
+        if (province == Landform::Hills && t.variant == 1) return Kind::BrokenHills;
+        if (province == Landform::Hills && t.variant == 2) return Kind::DrumlinPasture;
+        break;
+    case Landform::Plateau: if (t.tepuiTop > 0.4f) return Kind::Tepui; break;
+    case Landform::Karst:
+        if (t.subform == Subform::Sinkholes && t.sinkholeFloor > 0.05f) return Kind::DolineMeadow;
+        if (c.climate.humidity <= 0.12f) return Kind::StoneForest;
+        break;
+    case Landform::Volcano:
+        if (altitude < rock - 25 && gentle && t.volcanic < 0.3f) return Kind::VolcanicFoothills;
+        break;
+    case Landform::Butte: if (t.variant == 1) return Kind::InselbergSavanna; break;
+    default: break;
+    }
+    return Kind::Original;
+}
+
+Kind vanillaFallback(Column const& c, int y) {
+    auto const& t = c.terrain;
+    float const temp = c.climate.temperature, wet = c.climate.humidity;
     if (std::max(t.volcanic, t.crater) > 0.30f) return t.crater > 0.25f || t.volcanic > 0.58f ? Kind::Stony : Kind::Gravel;
     if (t.badlands > 0.25f || (t.plateau > 0.42f && temp > 0.22f && wet < -0.16f)) {
         if (t.gully > 0.20f) return Kind::Eroded;
@@ -213,14 +291,28 @@ public:
     TerrainSource(std::unique_ptr<BiomeSource> source, World w, BiomeRegistry const& registry, ChunkBlenderFactory const* f)
     : inner(std::move(source)), world(w), factory(f) {
         installMembershipSlots();
-        for (size_t i = 0; i < names.size(); ++i)
-            palette[i] = registry.lookupByName(std::string("minecraft:") + names[i]);
+        std::string missing;
+        auto lookup = [&](std::string const& id) {
+            auto* biome = registry.lookupByName(id);
+            if (!biome && id.starts_with("terrareshape:")) {
+                if (!missing.empty()) missing += ", ";
+                missing += id;
+            }
+            return biome;
+        };
+        for (size_t i = 0; i < biomeNames.size(); ++i) {
+            std::string id = i < static_cast<size_t>(Kind::Hills) ? "minecraft:" : "terrareshape:";
+            palette[i] = lookup(id + biomeNames[i]);
+        }
+        if (!missing.empty()) logger.warn(tr("biomes.missing_provinces", missing));
         std::lock_guard lock(gMutex);
         gSources.emplace(factory, this);
+        ++gSourceGeneration;
     }
     ~TerrainSource() override {
         std::lock_guard lock(gMutex);
         gSources.erase(factory);
+        ++gSourceGeneration;
     }
 
     Snapshot activeConfig() const {
@@ -340,7 +432,12 @@ public:
     BiomeSourceType const getType() const override { return inner->getType(); }
 
 private:
-    std::array<Biome const*, names.size()> palette{};
+    std::array<Biome const*, biomeNames.size()> palette{};
+
+
+    bool paletteContains(auto matches) const {
+        return activeConfig() && std::ranges::any_of(palette, matches);
+    }
 
     // BDS Win64 的槽 8/9 分别取 DX/RDX 中的值。SDK 的 NewType 有自定义复制构造，
     // clang-cl 据此生成间接传参。跨 BDS 边界时，入口和转发都要使用标量签名。
@@ -356,18 +453,18 @@ private:
         using HasId = bool (*)(BiomeSource const*, uint16_t);
         auto* source = self->inner.get();
         auto original = reinterpret_cast<HasId>(vtable(source)[idSlot]);
-        return original(source, id) || (self->activeConfig() && std::ranges::any_of(self->palette, [id](auto b) {
+        return original(source, id) || self->paletteContains([id](auto b) {
             return b && b->mId->mValue == id;
-        }));
+        });
     }
 
     static bool hasNativeHash(TerrainSource const* self, uint64_t hash) {
         using HasHash = bool (*)(BiomeSource const*, uint64_t);
         auto* source = self->inner.get();
         auto original = reinterpret_cast<HasHash>(vtable(source)[hashSlot]);
-        return original(source, hash) || (self->activeConfig() && std::ranges::any_of(self->palette, [hash](auto b) {
+        return original(source, hash) || self->paletteContains([hash](auto b) {
             return b && b->mHash->getHash() == hash;
-        }));
+        });
     }
 
     void installMembershipSlots() {
@@ -388,8 +485,26 @@ private:
     }
 
     Biome const* choose(Column const& c, int y, Config const& cfg) const {
-        auto kind = classify(c, (y >> 2) * 4, cfg, world.seed);
-        return kind == Kind::Original ? nullptr : palette[static_cast<size_t>(kind)];
+        y = (y >> 2) * 4;
+        Kind cave = classifyCave(c, y, cfg, world.seed);
+        if (cave != Kind::Original) {
+            if (auto* b = palette[static_cast<size_t>(cave)]) return b;
+            if (cave == Kind::SunlitHall) return palette[static_cast<size_t>(Kind::Lush)];
+            if (cave == Kind::KarstCavern) return palette[static_cast<size_t>(Kind::Dripstone)];
+        }
+        if (c.height - y > 24) return nullptr;
+        auto kind = c.surface;
+        if (kind != Kind::Original) {
+            if (auto* b = palette[static_cast<size_t>(kind)]) return b;
+        }
+        if (c.terrain.province != Landform::Vanilla) {
+            static_assert(static_cast<size_t>(Kind::Rift) - static_cast<size_t>(Kind::Hills) + 2 == kLandformCount);
+            auto const base = static_cast<size_t>(Kind::Hills) + static_cast<size_t>(c.terrain.province) - 1;
+            if (auto* b = palette[base]) return b;
+        }
+        if (kind == Kind::Original && c.terrain.province == Landform::Vanilla) return nullptr;
+        auto fallback = vanillaFallback(c, y);
+        return fallback == Kind::Original ? nullptr : palette[static_cast<size_t>(fallback)];
     }
 
     template <class Write>
@@ -442,6 +557,48 @@ LL_STATIC_HOOK(ClimateCacheHook, ll::memory::HookPriority::Normal,
 }
 
 } // namespace
+
+PlainBiome nativePlainAt(OverworldNoises3d const& noises, int x, int z, uint64_t seed) noexcept {
+    // 生成和河网采样会多次经过同一个锚点。缓存原版查询结果，不缓存重塑后的群系。
+    struct Anchor {
+        OverworldNoises3d const* noises{};
+        uint64_t seed{}, generation{};
+        int x{}, z{};
+        PlainBiome biome{};
+    };
+    thread_local std::array<Anchor, 16 * 16> anchors{};
+    auto& anchor = anchors[((static_cast<unsigned>(x / kPlainAnchorSpacing) & 15u) << 4)
+                           | (static_cast<unsigned>(z / kPlainAnchorSpacing) & 15u)];
+    auto const generation = gSourceGeneration.load(std::memory_order_relaxed);
+    if (anchor.noises == &noises && anchor.seed == seed && anchor.generation == generation
+        && anchor.x == x && anchor.z == z) return anchor.biome;
+
+    BiomeSource const* inner = nullptr;
+    {
+        std::lock_guard lock(gMutex);
+        for (auto const& [factory, source] : gSources) {
+            if (&source->world.noises == &noises && source->world.seed == seed) {
+                inner = source->inner.get();
+                break;
+            }
+        }
+    }
+    if (!inner) return PlainBiome::None;
+    QueryScope raw(nullptr);
+    auto const entry = noises.computeNoiseValues({x >> 2, z >> 2});
+    BlockPos const pos{x, static_cast<int>(128 * (1 + entry.offset)) + 4, z};
+    auto area = inner->getBiomeArea({pos, pos + BlockPos{1, 1, 1}}, 1, {pos, false});
+    PlainBiome result{};
+    if (!area.mBiomes->empty() && area.mBiomes->front()) {
+        std::string_view name = area.mBiomes->front()->mHash->getString();
+        if (name.starts_with("minecraft:")) name.remove_prefix(sizeof("minecraft:") - 1);
+        if (name == "plains") result = PlainBiome::Grass;
+        else if (name == "sunflower_plains") result = PlainBiome::Sunflower;
+        else if (name == "ice_plains") result = PlainBiome::Snow;
+    }
+    anchor = {&noises, seed, generation, x, z, result};
+    return result;
+}
 
 std::unique_ptr<BiomeSource> wrapTerrainBiomes(std::unique_ptr<BiomeSource> source, OverworldGeneratorMultinoise& owner,
     uint64_t seed, OverworldNoises3d const& noises, BiomeRegistry const& registry, DimensionHeightRange const& range) {

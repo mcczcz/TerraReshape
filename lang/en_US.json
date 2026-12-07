@@ -2,6 +2,7 @@
     "mod.loaded": "Mod loaded",
     "mod.enabled": "Mod enabled",
     "biomes.hook_failed": "Overworld biome mapping could not start. Check the terrain and climate hooks.",
+    "biomes.missing_provinces": "These landform biomes were not registered and will use the previous biome mapping: {}. Check that the world has the TerraReshape Biomes behavior pack enabled.",
     "biomes.source_in_use": "Another generator wrapper still owns the Overworld biome source. Unloading would invalidate it.",
     "mod.unloaded": "Mod unloaded",
     "config.not_found": "Config file not found, creating a new one at: {}",

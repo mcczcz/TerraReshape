@@ -1,0 +1,25 @@
+{
+  "format_version": "1.21.120",
+  "minecraft:client_biome": {
+    "description": {
+      "identifier": "terrareshape:plateau"
+    },
+    "components": {
+      "minecraft:grass_appearance": {
+        "color": "#B9B15E"
+      },
+      "minecraft:foliage_appearance": {
+        "color": "#9E9A48"
+      },
+      "minecraft:water_appearance": {
+        "surface_color": "#4A8FB8"
+      },
+      "minecraft:fog_appearance": {
+        "fog_identifier": "terrareshape:plateau"
+      },
+      "minecraft:sky_color": {
+        "sky_color": "#86B4F0"
+      }
+    }
+  }
+}

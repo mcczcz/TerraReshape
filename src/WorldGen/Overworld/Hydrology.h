@@ -13,12 +13,14 @@ struct LakeColumn {
     float bedY = 0.0f;
     float bank = 0.0f;
     bool  interior = false;
+    bool  nearShore = false;
 };
 
 struct RiverColumn {
     float surfaceY;
     float influence;
     float center{};
+    float oxbow{}, terrace{};
 };
 
 struct RiverStage {

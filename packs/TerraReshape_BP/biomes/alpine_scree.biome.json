@@ -1,0 +1,91 @@
+{
+  "format_version": "1.26.30",
+  "minecraft:biome": {
+    "description": {
+      "identifier": "terrareshape:alpine_scree"
+    },
+    "components": {
+      "minecraft:climate": {
+        "temperature": 0.18,
+        "downfall": 0.45
+      },
+      "minecraft:surface_builder": {
+        "builder": {
+          "type": "minecraft:noise_gradient",
+          "noise_descriptor": {
+            "name": "terrareshape:alpine_scree",
+            "first_octave": -4,
+            "amplitudes": [
+              1,
+              0.4
+            ]
+          },
+          "non_replaceable_blocks": [
+            "minecraft:bedrock",
+            "minecraft:water",
+            "minecraft:flowing_water",
+            "minecraft:lava",
+            "minecraft:flowing_lava",
+            "minecraft:clay",
+            "minecraft:magma",
+            "minecraft:coal_ore",
+            "minecraft:iron_ore",
+            "minecraft:copper_ore",
+            "minecraft:gold_ore",
+            "minecraft:redstone_ore",
+            "minecraft:emerald_ore",
+            "minecraft:lapis_ore",
+            "minecraft:diamond_ore",
+            "minecraft:deepslate_coal_ore",
+            "minecraft:deepslate_iron_ore",
+            "minecraft:deepslate_copper_ore",
+            "minecraft:deepslate_gold_ore",
+            "minecraft:deepslate_redstone_ore",
+            "minecraft:deepslate_emerald_ore",
+            "minecraft:deepslate_lapis_ore",
+            "minecraft:deepslate_diamond_ore"
+          ],
+          "noise_block_specifiers": [
+            {
+              "range": {
+                "min": -1,
+                "max": -0.28
+              },
+              "block": "minecraft:tuff"
+            },
+            {
+              "range": {
+                "min": -0.28,
+                "max": 0.15
+              },
+              "block": "minecraft:gravel"
+            },
+            {
+              "range": {
+                "min": 0.15,
+                "max": 0.43
+              },
+              "block": "minecraft:andesite"
+            },
+            {
+              "range": {
+                "min": 0.43,
+                "max": 1
+              },
+              "block": "minecraft:cobblestone"
+            }
+          ]
+        }
+      },
+      "minecraft:tags": {
+        "tags": [
+          "overworld",
+          "terrareshape",
+          "terrareshape:alpine_scree",
+          "mountains",
+          "monster"
+        ]
+      }
+    }
+  }
+}

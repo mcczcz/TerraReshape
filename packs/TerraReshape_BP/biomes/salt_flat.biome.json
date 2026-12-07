@@ -1,0 +1,32 @@
+{
+  "format_version": "1.26.30",
+  "minecraft:biome": {
+    "description": {
+      "identifier": "terrareshape:salt_flat"
+    },
+    "components": {
+      "minecraft:climate": {
+        "temperature": 1.8,
+        "downfall": 0.0
+      },
+      "minecraft:surface_builder": {
+        "builder": {
+          "type": "minecraft:overworld",
+          "sea_floor_depth": 7,
+          "sea_floor_material": "minecraft:clay",
+          "foundation_material": "minecraft:stone",
+          "mid_material": "minecraft:smooth_sandstone",
+          "top_material": "minecraft:calcite",
+          "sea_material": "minecraft:water"
+        }
+      },
+      "minecraft:tags": {
+        "tags": [
+          "overworld",
+          "terrareshape",
+          "terrareshape:salt_flat"
+        ]
+      }
+    }
+  }
+}

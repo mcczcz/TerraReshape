@@ -1,0 +1,22 @@
+{
+  "format_version": "1.21.120",
+  "minecraft:client_biome": {
+    "description": {
+      "identifier": "terrareshape:hills"
+    },
+    "components": {
+      "minecraft:grass_appearance": {
+        "color": "#79B455"
+      },
+      "minecraft:foliage_appearance": {
+        "color": "#5A9A40"
+      },
+      "minecraft:water_appearance": {
+        "surface_color": "#3F76E4"
+      },
+      "minecraft:fog_appearance": {
+        "fog_identifier": "terrareshape:hills"
+      }
+    }
+  }
+}

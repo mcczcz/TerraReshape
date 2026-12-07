@@ -1,0 +1,22 @@
+{
+  "format_version": "1.21.120",
+  "minecraft:client_biome": {
+    "description": {
+      "identifier": "terrareshape:alpine_crags"
+    },
+    "components": {
+      "minecraft:grass_appearance": {
+        "color": "#A4AE8E"
+      },
+      "minecraft:foliage_appearance": {
+        "color": "#7E8C70"
+      },
+      "minecraft:fog_appearance": {
+        "fog_identifier": "terrareshape:alpine_crags"
+      },
+      "minecraft:sky_color": {
+        "sky_color": "#9DC0EC"
+      }
+    }
+  }
+}

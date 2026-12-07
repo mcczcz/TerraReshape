@@ -1,0 +1,34 @@
+{
+  "format_version": "1.26.30",
+  "minecraft:biome": {
+    "description": {
+      "identifier": "terrareshape:rocky_shore"
+    },
+    "components": {
+      "minecraft:climate": {
+        "temperature": 0.53,
+        "downfall": 0.7
+      },
+      "minecraft:surface_builder": {
+        "builder": {
+          "type": "minecraft:overworld",
+          "sea_floor_depth": 7,
+          "sea_floor_material": "minecraft:gravel",
+          "foundation_material": "minecraft:stone",
+          "mid_material": "minecraft:stone",
+          "top_material": "minecraft:andesite",
+          "sea_material": "minecraft:water"
+        }
+      },
+      "minecraft:tags": {
+        "tags": [
+          "overworld",
+          "terrareshape",
+          "terrareshape:rocky_shore",
+          "beach",
+          "stone"
+        ]
+      }
+    }
+  }
+}

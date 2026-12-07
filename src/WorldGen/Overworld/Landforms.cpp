@@ -654,6 +654,58 @@ SoftVoronoi sampleSoftVoronoi(double worldX, double worldZ, uint64_t seed, doubl
     return out;
 }
 
+namespace {
+
+void expandNativePlains(LandformSample& sample, int x, int z, OverworldNoises3d const& noises, uint64_t seed) {
+    auto eligible = [](Landform kind) {
+        return kind == Landform::Vanilla || kind == Landform::Hills || kind == Landform::Basin;
+    };
+    auto& weights = sample.weights;
+    if (weights[static_cast<size_t>(Landform::Vanilla)] + weights[static_cast<size_t>(Landform::Hills)]
+        + weights[static_cast<size_t>(Landform::Basin)] <= 0) return;
+
+    // 原版低地群系作为锚点。相邻同类锚点之间连成腹地，边缘连续淡出。
+    constexpr int spacing = kPlainAnchorSpacing;
+    int const bx = static_cast<int>(std::floor(double(x) / spacing)) * spacing;
+    int const bz = static_cast<int>(std::floor(double(z) / spacing)) * spacing;
+    float const fx = noise::smoothstep(0, 1, float(x - bx) / spacing);
+    float const fz = noise::smoothstep(0, 1, float(z - bz) / spacing);
+    std::array<float, 4> coverage{};
+    for (int i = 0; i < 2; ++i) {
+        for (int j = 0; j < 2; ++j) {
+            auto const biome = nativePlainAt(noises, bx + i * spacing, bz + j * spacing, seed);
+            coverage[static_cast<size_t>(biome)] += (i ? fx : 1 - fx) * (j ? fz : 1 - fz);
+        }
+    }
+    float const extent = noise::smootherstep(0.13f, 0.62f, 1 - coverage[0]);
+    if (extent <= 0) return;
+    auto const best = std::max_element(coverage.begin() + 1, coverage.end());
+    sample.plainBiome = static_cast<PlainBiome>(best - coverage.begin());
+
+    float transferred = 0;
+    LandformCell plain{};
+    for (size_t i = 0; i < sample.count; ++i) {
+        auto& cell = sample.cells[i];
+        if (!eligible(cell.kind)) continue;
+        float const part = extent * cell.weight;
+        sample.plainWeight += part;
+        if (cell.kind == Landform::Vanilla) continue;
+        plain = cell;
+        cell.weight -= part;
+        weights[static_cast<size_t>(cell.kind)] -= part;
+        transferred += part;
+    }
+    if (transferred > 0) {
+        plain.kind = Landform::Vanilla;
+        plain.weight = transferred;
+        sample.cells[sample.count++] = plain;
+        weights[static_cast<size_t>(Landform::Vanilla)] += transferred;
+    }
+    sample.foothillFan *= 1 - extent;
+}
+
+} // namespace
+
 LandformSample sampleLandforms(
     int                   worldBlockX,
     int                   worldBlockZ,
@@ -777,12 +829,14 @@ LandformSample sampleLandforms(
         out.cells[kept++] = contribution;
     }
     out.count = kept;
+    if (noises && cfg.vanillaWeight > 0 && total > pick[static_cast<size_t>(Landform::Vanilla)]) {
+        expandNativePlains(out, worldBlockX, worldBlockZ, *noises, worldSeed);
+    }
     return out;
 }
 
 namespace {
 
-enum class Subform { Ordinary, Sinkholes, GlacialValley, Tepui, Badlands, Moraine };
 
 [[nodiscard]] Subform pickSubform(
     Landform kind, SoftCell const& sub, std::optional<ProvinceClimate> const& climate, uint64_t worldSeed, double scale
@@ -804,6 +858,9 @@ enum class Subform { Ordinary, Sinkholes, GlacialValley, Tepui, Badlands, Morain
         } else if (roll < 0.45f && aridityAt(sub.px * scale, sub.pz * scale, worldSeed) >= 0.70f) {
             return Subform::Badlands;
         }
+        break;
+    case Landform::Hills:
+        if (unit(sub.hash, 0xB1u) < 0.12f && roll < moraineChance) return Subform::Moraine;
         break;
     case Landform::Basin:
         if (roll < moraineChance) return Subform::Moraine;
@@ -1088,6 +1145,7 @@ LandformShape evaluateBaseLandform(
     float companionWeight = 0.0f;
     float canyonWeight = 0.0f;
     float badlandsWeight = 0.0f;
+    float dominantWeight = -1.0f;
     LandformShape out{};
     for (size_t i = 0; i < subregions.count; ++i) {
         SoftCell const& sub = subregions.cells[i];
@@ -1098,6 +1156,11 @@ LandformShape evaluateBaseLandform(
             climate = sampleProvinceClimate(*noises, worldSeed, sub.px * horizontalScale, sub.pz * horizontalScale);
         }
         Subform const form = pickSubform(kind, sub, climate, worldSeed, horizontalScale);
+        if (weight > dominantWeight) {
+            dominantWeight = weight;
+            out.subform = form;
+            out.variant = variant;
+        }
         if (form != Subform::Ordinary) {
             LandformShape shape{};
             switch (form) {
@@ -1110,6 +1173,7 @@ LandformShape evaluateBaseLandform(
                 Uv const local = rotate(subregions.x - sub.px, subregions.z - sub.pz, traits.angle);
                 if (form == Subform::Tepui) {
                     shape = shapeTepui(traits, local, sub.hash);
+                    out.tepuiTop += weight * shape.landmark;
                 } else {
                     auto alpine = traits;
                     alpine.variant = variant;

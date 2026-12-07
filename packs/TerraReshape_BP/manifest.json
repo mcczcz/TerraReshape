@@ -1,0 +1,39 @@
+{
+  "format_version": 2,
+  "header": {
+    "name": "TerraReshape Biomes",
+    "description": "Registers TerraReshape landform biomes.",
+    "uuid": "34cb99d3-7406-4db1-a298-96ce44934326",
+    "version": [
+      1,
+      1,
+      0
+    ],
+    "min_engine_version": [
+      1,
+      26,
+      30
+    ]
+  },
+  "modules": [
+    {
+      "type": "data",
+      "uuid": "ae13cad7-59ee-4d8b-8437-7841888ef302",
+      "version": [
+        1,
+        1,
+        0
+      ]
+    }
+  ],
+  "dependencies": [
+    {
+      "uuid": "19985408-96a1-42a6-a1ae-23f590a8e98a",
+      "version": [
+        1,
+        1,
+        0
+      ]
+    }
+  ]
+}

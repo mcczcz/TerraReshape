@@ -1,0 +1,33 @@
+{
+  "format_version": "1.26.30",
+  "minecraft:biome": {
+    "description": {
+      "identifier": "terrareshape:volcano"
+    },
+    "components": {
+      "minecraft:climate": {
+        "temperature": 1.1,
+        "downfall": 0.12
+      },
+      "minecraft:surface_builder": {
+        "builder": {
+          "type": "minecraft:overworld",
+          "sea_floor_depth": 7,
+          "sea_floor_material": "minecraft:basalt",
+          "foundation_material": "minecraft:stone",
+          "mid_material": "minecraft:coarse_dirt",
+          "top_material": "minecraft:tuff",
+          "sea_material": "minecraft:water"
+        }
+      },
+      "minecraft:tags": {
+        "tags": [
+          "overworld",
+          "terrareshape",
+          "terrareshape:volcano",
+          "monster"
+        ]
+      }
+    }
+  }
+}

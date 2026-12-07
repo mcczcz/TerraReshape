@@ -1,0 +1,22 @@
+{
+  "format_version": "1.21.120",
+  "minecraft:client_biome": {
+    "description": {
+      "identifier": "terrareshape:oxbow_wetland"
+    },
+    "components": {
+      "minecraft:grass_appearance": {
+        "color": "#6FA850"
+      },
+      "minecraft:foliage_appearance": {
+        "color": "#4E8E3E"
+      },
+      "minecraft:water_appearance": {
+        "surface_color": "#4C7A5C"
+      },
+      "minecraft:fog_appearance": {
+        "fog_identifier": "terrareshape:oxbow_wetland"
+      }
+    }
+  }
+}

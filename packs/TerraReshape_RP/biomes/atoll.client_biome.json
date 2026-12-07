@@ -1,0 +1,22 @@
+{
+  "format_version": "1.21.120",
+  "minecraft:client_biome": {
+    "description": {
+      "identifier": "terrareshape:atoll"
+    },
+    "components": {
+      "minecraft:grass_appearance": {
+        "color": "#7CC860"
+      },
+      "minecraft:foliage_appearance": {
+        "color": "#4CB048"
+      },
+      "minecraft:water_appearance": {
+        "surface_color": "#3ED4E0"
+      },
+      "minecraft:fog_appearance": {
+        "fog_identifier": "terrareshape:atoll"
+      }
+    }
+  }
+}

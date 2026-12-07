@@ -1,0 +1,19 @@
+{
+  "format_version": "1.21.120",
+  "minecraft:client_biome": {
+    "description": {
+      "identifier": "terrareshape:sunlit_hall"
+    },
+    "components": {
+      "minecraft:grass_appearance": {
+        "color": "#4FC070"
+      },
+      "minecraft:foliage_appearance": {
+        "color": "#2FA35A"
+      },
+      "minecraft:fog_appearance": {
+        "fog_identifier": "terrareshape:sunlit_hall"
+      }
+    }
+  }
+}

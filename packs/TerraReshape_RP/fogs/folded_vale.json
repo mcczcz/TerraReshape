@@ -1,0 +1,22 @@
+{
+  "format_version": "1.16.100",
+  "minecraft:fog_settings": {
+    "description": {
+      "identifier": "terrareshape:folded_vale"
+    },
+    "distance": {
+      "air": {
+        "fog_start": 0.73,
+        "fog_end": 1,
+        "fog_color": "#C4D8E8",
+        "render_distance_type": "render"
+      },
+      "water": {
+        "fog_start": 0,
+        "fog_end": 38,
+        "fog_color": "#28557D",
+        "render_distance_type": "fixed"
+      }
+    }
+  }
+}

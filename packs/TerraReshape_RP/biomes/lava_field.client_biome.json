@@ -1,0 +1,22 @@
+{
+  "format_version": "1.21.120",
+  "minecraft:client_biome": {
+    "description": {
+      "identifier": "terrareshape:lava_field"
+    },
+    "components": {
+      "minecraft:grass_appearance": {
+        "color": "#6E6A60"
+      },
+      "minecraft:foliage_appearance": {
+        "color": "#575348"
+      },
+      "minecraft:fog_appearance": {
+        "fog_identifier": "terrareshape:lava_field"
+      },
+      "minecraft:precipitation": {
+        "ash": 0.03
+      }
+    }
+  }
+}

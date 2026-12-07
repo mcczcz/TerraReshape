@@ -1,0 +1,25 @@
+{
+  "format_version": "1.21.120",
+  "minecraft:client_biome": {
+    "description": {
+      "identifier": "terrareshape:alpine_meadow"
+    },
+    "components": {
+      "minecraft:grass_appearance": {
+        "color": "#8CC860"
+      },
+      "minecraft:foliage_appearance": {
+        "color": "#6FA24E"
+      },
+      "minecraft:water_appearance": {
+        "surface_color": "#4A90C8"
+      },
+      "minecraft:fog_appearance": {
+        "fog_identifier": "terrareshape:alpine_meadow"
+      },
+      "minecraft:sky_color": {
+        "sky_color": "#8FB8F0"
+      }
+    }
+  }
+}

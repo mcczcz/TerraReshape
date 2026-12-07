@@ -1,0 +1,22 @@
+{
+  "format_version": "1.21.120",
+  "minecraft:client_biome": {
+    "description": {
+      "identifier": "terrareshape:volcanic_isle"
+    },
+    "components": {
+      "minecraft:grass_appearance": {
+        "color": "#4FB848"
+      },
+      "minecraft:foliage_appearance": {
+        "color": "#2E9E3A"
+      },
+      "minecraft:water_appearance": {
+        "surface_color": "#2FA8C8"
+      },
+      "minecraft:fog_appearance": {
+        "fog_identifier": "terrareshape:volcanic_isle"
+      }
+    }
+  }
+}

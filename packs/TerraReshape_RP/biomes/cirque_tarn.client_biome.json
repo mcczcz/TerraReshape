@@ -1,0 +1,22 @@
+{
+  "format_version": "1.21.120",
+  "minecraft:client_biome": {
+    "description": {
+      "identifier": "terrareshape:cirque_tarn"
+    },
+    "components": {
+      "minecraft:grass_appearance": {
+        "color": "#7FB868"
+      },
+      "minecraft:foliage_appearance": {
+        "color": "#5E9450"
+      },
+      "minecraft:water_appearance": {
+        "surface_color": "#2E8FA8"
+      },
+      "minecraft:fog_appearance": {
+        "fog_identifier": "terrareshape:cirque_tarn"
+      }
+    }
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "format_version": "1.21.120",
+  "minecraft:client_biome": {
+    "description": {
+      "identifier": "terrareshape:basin"
+    },
+    "components": {
+      "minecraft:grass_appearance": {
+        "color": "#6A8F4A"
+      },
+      "minecraft:foliage_appearance": {
+        "color": "#4E7A3A"
+      },
+      "minecraft:water_appearance": {
+        "surface_color": "#4D6E52"
+      },
+      "minecraft:fog_appearance": {
+        "fog_identifier": "terrareshape:basin"
+      }
+    }
+  }
+}

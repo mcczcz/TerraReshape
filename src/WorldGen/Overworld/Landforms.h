@@ -66,8 +66,10 @@ struct LandformCell {
 };
 
 struct LandformSample {
-    // 分区格子之外，造山带最多贡献五种地貌。
-    std::array<LandformCell, kMaxSoftCells + 5> cells{};
+    // 分区格子之外，造山带最多贡献五种地貌，原版平原可再贡献一项。
+    std::array<LandformCell, kMaxSoftCells + 6> cells{};
+    float plainWeight{};
+    PlainBiome plainBiome{};
     float ridgeY{}, summit{}, beltGorge{}; // 造山带横截面和主峰锚定权重
     float foothillFan = 0.0f;
     size_t                                     count = 0;
@@ -87,8 +89,13 @@ struct SurfaceDeposits {
     }
 };
 
+enum class Subform { Ordinary, Sinkholes, GlacialValley, Tepui, Badlands, Moraine };
+
 // 分区及其子区在某点的塑形结果，已计入混合权重和离散要素的出现判定。
 struct LandformShape {
+    Subform subform{Subform::Ordinary};
+    uint32_t variant{};
+    float tepuiTop{};
     SurfaceDeposits deposits{};
     float offsetDelta = 0.0f; // 连续高度增量，offset 单位下 1 格 = 1/128
     float featureDelta = 0.0f; // 分区内的离散峰体高度

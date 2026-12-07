@@ -1,0 +1,22 @@
+{
+  "format_version": "1.21.120",
+  "minecraft:client_biome": {
+    "description": {
+      "identifier": "terrareshape:alpine"
+    },
+    "components": {
+      "minecraft:grass_appearance": {
+        "color": "#6E9F5A"
+      },
+      "minecraft:foliage_appearance": {
+        "color": "#4F7F48"
+      },
+      "minecraft:water_appearance": {
+        "surface_color": "#3E7FB5"
+      },
+      "minecraft:fog_appearance": {
+        "fog_identifier": "terrareshape:alpine"
+      }
+    }
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "format_version": "1.21.120",
+  "minecraft:client_biome": {
+    "description": {
+      "identifier": "terrareshape:badlands_gully"
+    },
+    "components": {
+      "minecraft:grass_appearance": {
+        "color": "#A99A5A"
+      },
+      "minecraft:foliage_appearance": {
+        "color": "#9E8148"
+      },
+      "minecraft:water_appearance": {
+        "surface_color": "#5E8FA6"
+      },
+      "minecraft:fog_appearance": {
+        "fog_identifier": "terrareshape:badlands_gully"
+      },
+      "minecraft:sky_color": {
+        "sky_color": "#9FB8E0"
+      }
+    }
+  }
+}
