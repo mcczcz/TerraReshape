@@ -1,13 +1,13 @@
 #include "WorldGen/Nether/NetherOverhaul.h"
 
 #include "Config/Config.h"
-#include "Core/HookResolver.h"
+#include "Core/DynamicHook.h"
 #include "Core/Noise/Noise.h"
-#include "Core/Signatures.h"
 #include "Core/WorldContext.h"
 #include "mc/world/level/ChunkPos.h"
 #include "mc/world/level/block/Block.h"
 #include "mc/world/level/block/BlockVolume.h"
+#include "mc/world/level/levelgen/v1/NetherGenerator.h"
 #include "mod/Global.h"
 #include <algorithm>
 #include <atomic>
@@ -19,16 +19,10 @@ namespace terra_reshape::worldgen {
 
 namespace {
 
-// Verified MSVC x64 ABI for NetherGenerator::$prepareHeights (0x1485A0BB0):
-//   rcx = NetherGenerator* self
-//   rdx = BlockVolume* box
-//   r8  = ChunkPos const* chunkPos
-//   r9  = std::vector<short>* ZXheights
-//   arg4 ([rsp+28h]) = bool factorInBeardsAndShavers
 using NetherPrepareHeightsFn = void (*)(
-    void*               self,
-    BlockVolume*        box,
-    ChunkPos const*     chunkPos,
+    NetherGenerator*    self,
+    BlockVolume&        box,
+    ChunkPos const&     chunkPos,
     std::vector<short>* zxHeights,
     bool                factorInBeardsAndShavers
 );
@@ -65,9 +59,9 @@ struct VerticalNoise {
 };
 
 void netherPrepareDetour(
-    void*               self,
-    BlockVolume*        box,
-    ChunkPos const*     chunkPos,
+    NetherGenerator*    self,
+    BlockVolume&        box,
+    ChunkPos const&     chunkPos,
     std::vector<short>* zxHeights,
     bool                factorInBeardsAndShavers
 ) {
@@ -75,14 +69,14 @@ void netherPrepareDetour(
 
     auto const config = ConfigManager::getInstance().snapshot();
     auto const& cfg = config->nether;
-    if (!config->enabled || !cfg.enabled || !box || !chunkPos) {
+    if (!config->enabled || !cfg.enabled) {
         return;
     }
 
-    auto&       span   = *box->mBlocks;
-    uint const  width  = box->mWidth;
-    uint const  height = box->mHeight;
-    uint const  depth  = box->mDepth;
+    auto&       span   = *box.mBlocks;
+    uint const  width  = box.mWidth;
+    uint const  height = box.mHeight;
+    uint const  depth  = box.mDepth;
     size_t const total = static_cast<size_t>(width) * height * depth;
     if (width == 0 || height == 0 || depth == 0 || !span.mBegin || static_cast<size_t>(span.mEnd - span.mBegin) < total) {
         return;
@@ -96,8 +90,8 @@ void netherPrepareDetour(
     }
 
     uint64_t const seed     = resolveNetherSeed(self);
-    int const      baseX    = chunkPos->x * 16;
-    int const      baseZ    = chunkPos->z * 16;
+    int const      baseX    = chunkPos.x * 16;
+    int const      baseZ    = chunkPos.z * 16;
     int const      floorY   = std::clamp(cfg.floorProtectY, 2, 24);
     int const      ceilingY = std::clamp(cfg.ceilingProtectY, 96, static_cast<int>(height) - 3);
     constexpr int  kLavaY   = 31;
@@ -205,12 +199,11 @@ void netherPrepareDetour(
 } // namespace
 
 void registerNetherHooks() {
-    auto const target = core::resolveBySignature(core::signatures::kNetherPrepareHeights);
     gNetherHook.install(
-        target,
-        reinterpret_cast<ll::memory::FuncPtr>(&netherPrepareDetour),
-        reinterpret_cast<ll::memory::FuncPtr*>(&gOrigNetherPrepare),
-        ll::memory::HookPriority::Normal
+        "NetherGenerator::$prepareHeights",
+        ll::memory::toFuncPtr(&NetherGenerator::$prepareHeights),
+        ll::memory::toFuncPtr(&netherPrepareDetour),
+        reinterpret_cast<ll::memory::FuncPtr*>(&gOrigNetherPrepare)
     );
 }
 

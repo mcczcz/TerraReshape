@@ -1,9 +1,8 @@
 #include "WorldGen/End/EndOverhaul.h"
 
 #include "Config/Config.h"
-#include "Core/HookResolver.h"
+#include "Core/DynamicHook.h"
 #include "Core/Noise/Noise.h"
-#include "Core/Signatures.h"
 #include "Core/WorldContext.h"
 #include "ll/api/memory/Hook.h"
 #include "mc/world/level/ChunkPos.h"
@@ -22,9 +21,9 @@ namespace terra_reshape::worldgen {
 namespace {
 
 using EndPrepareHeightsFn = void (*)(
-    void*               self,
-    BlockVolume*        box,
-    ChunkPos const*     chunkPos,
+    TheEndGenerator*    self,
+    BlockVolume&        box,
+    ChunkPos const&     chunkPos,
     std::vector<short>* zxHeights,
     bool                factorInBeardsAndShavers
 );
@@ -88,9 +87,9 @@ LL_TYPE_INSTANCE_HOOK(
 // 2. Signature hook: TheEndGenerator::$prepareHeights (0x14A55BD30)
 //    Adds secondary high-altitude floating sky-isles & obsidian-like vertical terraces in the outer End.
 void endPrepareDetour(
-    void*               self,
-    BlockVolume*        box,
-    ChunkPos const*     chunkPos,
+    TheEndGenerator*    self,
+    BlockVolume&        box,
+    ChunkPos const&     chunkPos,
     std::vector<short>* zxHeights,
     bool                factorInBeardsAndShavers
 ) {
@@ -98,18 +97,18 @@ void endPrepareDetour(
 
     auto const config = ConfigManager::getInstance().snapshot();
     auto const& cfg = config->end;
-    if (!config->enabled || !cfg.enabled || cfg.verticalLayering <= 0.0f || !box || !chunkPos) {
+    if (!config->enabled || !cfg.enabled || cfg.verticalLayering <= 0.0f) {
         return;
     }
 
-    int const    baseX     = chunkPos->x * 16;
-    int const    baseZ     = chunkPos->z * 16;
+    int const    baseX     = chunkPos.x * 16;
+    int const    baseZ     = chunkPos.z * 16;
     double const safeR     = static_cast<double>(std::max(cfg.mainIslandSafeRadius, 900));
 
-    auto&        span   = *box->mBlocks;
-    uint const   width  = box->mWidth;
-    uint const   height = box->mHeight;
-    uint const   depth  = box->mDepth;
+    auto&        span   = *box.mBlocks;
+    uint const   width  = box.mWidth;
+    uint const   height = box.mHeight;
+    uint const   depth  = box.mDepth;
     size_t const total  = static_cast<size_t>(width) * height * depth;
     if (width == 0 || height < 120 || depth == 0 || !span.mBegin || static_cast<size_t>(span.mEnd - span.mBegin) < total) {
         return;
@@ -182,12 +181,11 @@ void endPrepareDetour(
 
 void registerEndHooks() {
     EndIslandHeightHook::hook();
-    auto const target = core::resolveBySignature(core::signatures::kEndPrepareHeights);
     gEndPrepareHook.install(
-        target,
-        reinterpret_cast<ll::memory::FuncPtr>(&endPrepareDetour),
-        reinterpret_cast<ll::memory::FuncPtr*>(&gOrigEndPrepare),
-        ll::memory::HookPriority::Normal
+        "TheEndGenerator::$prepareHeights",
+        ll::memory::toFuncPtr(&TheEndGenerator::$prepareHeights),
+        ll::memory::toFuncPtr(&endPrepareDetour),
+        reinterpret_cast<ll::memory::FuncPtr*>(&gOrigEndPrepare)
     );
 }
 

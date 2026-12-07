@@ -2,7 +2,7 @@
 #include "mc/world/level/levelgen/synth/OverworldNoises3d.h"
 
 #include "Config/Config.h"
-#include "Core/HookResolver.h"
+#include "Core/DynamicHook.h"
 #include "mc/world/level/levelgen/v1/OverworldGeneratorMultinoise.h"
 #include "mc/world/level/storage/TerrainInfo.h"
 #include "Core/WorldContext.h"
@@ -169,16 +169,11 @@ BiomeTerrain probeBiomeTerrain(
 }
 
 void registerOverworldMacroHooks() {
-    core::ResolvedTarget const target{
-        ll::memory::toFuncPtr(&OverworldGeneratorMultinoise::_attenuateOffsetAndFactor),
-        core::ResolveSource::Direct,
-        "OverworldGeneratorMultinoise::_attenuateOffsetAndFactor"
-    };
     gAttenuateHook.install(
-        target,
-        reinterpret_cast<ll::memory::FuncPtr>(&attenuateDetour),
-        reinterpret_cast<ll::memory::FuncPtr*>(&gOrigAttenuate),
-        ll::memory::HookPriority::Normal
+        "OverworldGeneratorMultinoise::_attenuateOffsetAndFactor",
+        ll::memory::toFuncPtr(&OverworldGeneratorMultinoise::_attenuateOffsetAndFactor),
+        ll::memory::toFuncPtr(&attenuateDetour),
+        reinterpret_cast<ll::memory::FuncPtr*>(&gOrigAttenuate)
     );
 }
 

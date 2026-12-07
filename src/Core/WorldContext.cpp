@@ -1,7 +1,5 @@
 #include "Core/WorldContext.h"
 
-#include "Core/HookResolver.h"
-#include "Core/Signatures.h"
 #include "WorldGen/Overworld/TerrainBiomes.h"
 #include "mc/world/level/biome/source/BiomeSource.h"
 #include "ll/api/memory/Hook.h"
@@ -14,15 +12,11 @@
 #include "mc/world/level/levelgen/v1/OverworldGeneratorMultinoise.h"
 #include "mc/world/level/levelgen/v1/TheEndGenerator.h"
 #include "mod/Global.h"
-#include <atomic>
 #include <mutex>
 
 namespace terra_reshape::core {
 
 namespace {
-
-std::atomic_bool gNetherVtableLogged{false};
-std::atomic_bool gEndVtableLogged{false};
 
 struct OverworldConstruction {
     OverworldGeneratorMultinoise& generator;
@@ -41,15 +35,6 @@ LL_STATIC_HOOK(
     if (!gConstruction || fixed || gConstruction->generator.mChunkBlenderFactory.get() != &factory) return source;
     return worldgen::wrapTerrainBiomes(std::move(source), gConstruction->generator, gConstruction->seed,
                                        noises, registry, range);
-}
-
-void logVtableCheck(char const* dimName, void const* instance, signatures::TargetSpec const& spec) {
-    auto const resolved = resolveVtableOrSignature(instance, spec);
-    if (resolved) {
-        logger.debug("[VtableCheck] {} {} -> {:p}", dimName, spec.name, resolved.address);
-    } else {
-        logger.warn("[VtableCheck] {} {} unresolved", dimName, spec.name);
-    }
 }
 
 void bindOverworld(OverworldGeneratorMultinoise& generator, uint64_t seed) {
@@ -101,9 +86,6 @@ LL_TYPE_INSTANCE_HOOK(
     void* result = origin(dimension, seed, biomeOverride);
     WorldContext::getInstance().registerGenerator(this, static_cast<uint64_t>(seed), DimensionKind::Nether);
 
-    if (!gNetherVtableLogged.exchange(true)) {
-        logVtableCheck("Nether", this, signatures::kNetherPrepareHeights);
-    }
     logger.info("Bound NetherGenerator ({:p}) with seed {}.", static_cast<void const*>(this), seed);
     return result;
 }
@@ -121,9 +103,6 @@ LL_TYPE_INSTANCE_HOOK(
     void* result = origin(dimension, seed, biomeOverride);
     WorldContext::getInstance().registerGenerator(this, static_cast<uint64_t>(seed), DimensionKind::TheEnd);
 
-    if (!gEndVtableLogged.exchange(true)) {
-        logVtableCheck("TheEnd", this, signatures::kEndPrepareHeights);
-    }
     logger.info("Bound TheEndGenerator ({:p}) with seed {}.", static_cast<void const*>(this), seed);
     return result;
 }
@@ -255,8 +234,6 @@ void unregisterWorldContextHooks() {
     NetherCtorHook::unhook();
     OverworldCtorHook::unhook();
     WorldContext::getInstance().clear();
-    gNetherVtableLogged.store(false);
-    gEndVtableLogged.store(false);
 }
 
 } // namespace terra_reshape::core

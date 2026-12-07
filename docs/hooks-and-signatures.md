@@ -1,6 +1,6 @@
 # Hook 逆向分析与特征码清单（BDS 26.60.10 / win-x64）
 
-本文档记录在目标二进制 `bedrock_server_mod.exe`（LeviLamina `26.60.10`，`imagebase = 0x140000000`）中已核实的生成器虚表、调用链、ABI 与唯一特征码，供 `src/Core/Signatures.h` 与后续 Phase 2–4 实现使用。
+本文档记录在目标二进制 `bedrock_server_mod.exe`（LeviLamina `26.60.10`，`imagebase = 0x140000000`）中已核实的生成器虚表、调用链、ABI 与唯一特征码。
 
 ## 1. 核心逆向结论（解决前期最大疑问）
 
@@ -24,7 +24,6 @@
    - 同时 `TheEndGenerator::getIslandHeightValue` 本身也是已导出 `MCAPI`。
    - 借由 `$ctor` 可以在实例构造完成时：
      - 绑定 `generator*` / `&mCommonNoise` / `mChunkBlenderFactory.get()` / `mFixedChunkBlender.get()` 到 64 位世界种子（见 `src/Core/WorldContext.cpp`）。
-     - 通过主虚表槽位直接拿到 `MCNAPI` 虚函数地址，并以特征码作为交叉验证/回退（见 `src/Core/HookResolver.cpp`）。
 
 ---
 
@@ -86,8 +85,6 @@
 
 ## 5. 已验证唯一特征码（均在 `.text` 中 `count == 1`）
 
-详见 [src/Core/Signatures.h](../src/Core/Signatures.h)：
-
 | 符号 | 验证地址 | 字节数 |
 | :--- | :---: | :---: |
 | `OverworldGeneratorMultinoise::_attenuateOffsetAndFactor` | `0x1485E31F0` | 24 |
@@ -99,4 +96,4 @@
 | `NetherGenerator::$prepareHeights` | `0x1485A0BB0` | 25 |
 | `TheEndGenerator::$prepareHeights` | `0x14A55BD30` | 25 |
 
-> 说明：这些绝对地址仅作 26.60.10 IDA 调研交叉核对记录，运行时代码不硬编码任何绝对地址，统一经 `HookResolver`（虚表槽位优先 / 特征码扫描回退，失败优雅降级）。
+这些地址来自 26.60.10 的 IDA 分析。LeviLamina 26.60.13 将下界和末地的 `$prepareHeights` 导出为 `MCAPI`，运行时直接通过对应的成员函数指针安装 Hook。

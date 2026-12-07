@@ -1,7 +1,6 @@
 #include "mod/Entry.h"
 
 #include "Config/ConfigManager.h"
-#include "Core/HookResolver.h"
 #include "Core/WorldContext.h"
 #include "Debug/TerrainDebugCmd.h"
 #include "I18n/I18n.h"
@@ -57,7 +56,6 @@ bool Entry::load() {
 bool Entry::enable() {
     getSelf().getLogger().debug("Enabling...");
     core::bindLoadedGenerators();
-    core::logSignatureDiagnostics();
     worldgen::registerOverworldMacroHooks();
     if (!worldgen::enableTerrainBiomes()) {
         logger.error(tr("biomes.hook_failed"));
