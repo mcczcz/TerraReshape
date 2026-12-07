@@ -11,7 +11,7 @@
     // 模组总开关（仅影响新生成的区块）。
     "enabled": true,
 
-    // 预设名标识：vanilla_plus / grand / extreme；游戏内用 /terra preset <名称> 应用并保存参数。
+    // 随包默认参数对应 grand。游戏内用 /terra preset <名称> 应用并保存 vanilla_plus / grand / extreme 参数。
     "preset": "grand",
 
     // 主世界宏观地形。内陆按地貌的绝对目标高度混合，沿海平滑过渡，内陆原版河谷参与塑形，自家河网最后下切。
@@ -25,15 +25,15 @@
         // 地貌水平尺度，越大则分区、山脉与坡面越宽。
         "continentScale": 1.0,
         // 全局缓丘振幅（offset 单位），原版分区不叠加。
-        "elevationAmplitude": 0.12,
+        "elevationAmplitude": 0.05,
         // 视距尺度起伏的振幅（方块），在 200–600 格波段生成连贯起伏；局部振幅限制在 30–60 格，0 关闭。
         "viewReliefBlocks": 35.0,
         // 高山脊线上额外叠加的崎岖度；原版 jag 始终保留。
         "jaggednessBoost": 0.06,
         // 崎岖地貌（高山、峰林）的 factor 倍率。小于 1 让 3D 噪声更明显、山体更陡峭破碎；台地、盆地会自动略微提高 factor。
-        "mountainFactor": 0.65,
+        "mountainFactor": 0.85,
         // 峡谷网切深（offset 单位），台地分区内加深。正值同时启用按地势汇流的河网。
-        "canyonDepth": 0.25,
+        "canyonDepth": 0.12,
         // 高山主脊的目标参考 Y，默认主脊在 Y260–315 内变化；设为低于 260 可生成更低的主脊。
         "peakHeight": 314,
         // 海岸保护带（原版 offset 范围）：低于 Min 不改动，高于 Max 完全生效。
@@ -46,8 +46,8 @@
     "landforms": {
         "enabled": true,
         // 分区平均尺寸与边界过渡带宽度（方块），都会乘以 continentScale。
-        "provinceSize": 1400,
-        "blendWidth": 250,
+        "provinceSize": 2600,
+        "blendWidth": 360,
         // 各地貌的相对权重，设为 0 即不参与主地貌分配；全部为 0 等同原版。
         // vanilla 增加原版分区。平原、向日葵平原和雪原的低地腹地平缓过渡到周边地貌。
         "vanillaWeight": 4.0,
@@ -66,9 +66,9 @@
         // 分区个体差异 [0, 1]：每个分区独立抽取振幅、尺度、走向与子类型，同类地貌各不相同。
         "cellVariation": 0.4,
         // 丘陵：起伏幅度。子类型：宽缓长丘 / 破碎丘陵 / 鼓丘群。
-        "hillsAmplitude": 0.28,
+        "hillsAmplitude": 0.14,
         // 台地/方山：常规台地的抬升高度与阶梯层高。稀有子区出现特普伊，干旱子区可出现劣地冲沟。
-        "plateauHeight": 0.50,
+        "plateauHeight": 0.30,
         "plateauStep": 18,
         // 高山：抬升幅度。子区可出现尖脊、圆缓老山、切割峰群和带冰斗的 U 形谷。
         "alpineHeight": 1.0,
@@ -76,16 +76,16 @@
         "karstHeight": 0.50,
         "karstSpacing": 80,
         // 盆地：中心下沉深度，冰碛子区内分布密集的小洼地，低于海平面处可积水成湖。
-        "basinDepth": 0.22,
+        "basinDepth": 0.14,
         // 单面山：每级陡崖的最大高度。
-        "cuestaHeight": 0.38,
+        "cuestaHeight": 0.22,
         // 平行岭谷：长岭高度。子类型：窄岭宽谷 / 宽缓背斜。
-        "foldedHeight": 0.50,
+        "foldedHeight": 0.30,
         // 火山：锥体高度与火山格距（方块）；按火山簇密度随机剔除格点，锥体大小随格点变化。
         "volcanoHeight": 0.85,
         "volcanoSpacing": 900,
         // 孤丘：高度与间距（方块）。子类型：平顶方山残丘 / 圆顶岛山。
-        "butteHeight": 0.50,
+        "butteHeight": 0.30,
         "butteSpacing": 240
     },
 

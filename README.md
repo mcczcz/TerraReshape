@@ -1,8 +1,10 @@
 # TerraReshape
 
-基于 LeviLamina (BDS 26.60.10) 的宏大地貌与多维度地形增强模组，涵盖主世界宏大地貌、洞穴系统、下界、末地及地表岩层微装饰。
+基于 LeviLamina 26.60.13 的 BDS 地形增强模组，涵盖主世界宏大地貌、洞穴系统、下界、末地及地表岩层微装饰。
 
 ## 地形预设与升级
+
+新安装使用 `grand` 的参数。已有配置中填写的值会继续生效。执行 `/terra preset grand`、`/terra preset vanilla_plus` 或 `/terra preset extreme` 会应用并保存相应的主世界地形、海岸、深海以及洞穴、下界、末地强度参数。三个预设共用同一组深海参数。
 
 主世界内陆按绝对目标高度塑形：常规台地顶面以 Y140–190 为目标，高山主脊默认 Y260–315，盆底 Y50–60。每种地貌先算目标，再按 0.65–0.85 的强度与原版 offset 混合；分区边界和海岸平滑过渡，内陆原版河谷不再抵消地貌。这些 Y 是混合前的目标，不是最终地表的保证范围。
 
@@ -81,11 +83,11 @@
 
 `overworld.mountainFactor` 控制崎岖地貌的密度梯度：factor 越小，3D 噪声越明显，山体越陡峭破碎；台地和盆地会自动略微提高 factor，使顶面和谷底更平整。原版传入的 `factor` 已乘以 128，模组保留该尺度，只乘倍率。`/terra info` 默认读取脚下主世界采样点的 offset、factor 和 jag，也可以传参覆盖 offset 和 factor。无法获取主世界噪声时使用参考值 -0.35、448 和 0。
 
-`peakHeight` 默认为 Y314，主峰单独向这个高度收拢。内陆峡谷中心可切到 Y40–50。`overworld.viewReliefBlocks` 控制 200–600 格波段的起伏，默认 52 格，实际振幅限制在 30–60 格（0 关闭）。起伏施加在混合后的非原版地形上，不再被台地或盆地的平整度重复削弱。
+`peakHeight` 默认为 Y314，主峰单独向这个高度收拢。内陆峡谷中心可切到 Y40–50。`overworld.viewReliefBlocks` 控制 200–600 格波段的起伏，默认 35 格，实际振幅限制在 30–60 格（0 关闭）。起伏施加在混合后的非原版地形上，不再被台地或盆地的平整度重复削弱。
 
 版本 4 新增 `coast` 段和 `landforms`、`decoration` 中的若干键，缺失时自动使用默认值，`coast` 段会自动补写进配置文件。
 
-版本 3 删除了 `ridgeAmplitude`、`factorScale`、`mountainThreshold`、`lowlandHeight`、`mountainHeight`；旧配置中的这些键会被忽略。`landforms` 段缺失时会自动补齐默认值。升级后建议执行 `/terra preset grand`，按新参数重写主世界配置；需要更平缓时执行 `/terra preset vanilla_plus`。这些预设也会设置洞穴、下界和末地的强度。
+版本 3 删除了 `ridgeAmplitude`、`factorScale`、`mountainThreshold`、`lowlandHeight`、`mountainHeight`；旧配置中的这些键会被忽略。`landforms` 段缺失时会自动补齐默认值。
 
 地形改动只影响新生成的区块，已有山体不会自动改变。建议在新世界观察效果；在旧世界探索新区块时，新旧生成规则交界处可能出现高差。
 

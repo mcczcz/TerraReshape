@@ -3,6 +3,7 @@
 #include "Reflectable.h"
 #include "ll/api/io/LogLevel.h"
 #include <string>
+#include <string_view>
 
 namespace terra_reshape {
 
@@ -12,11 +13,11 @@ struct OverworldMacroConfig {
     bool  volumetricTerrain   = true;
     bool  enabled             = true;
     float continentScale      = 1.0f;
-    float elevationAmplitude  = 0.12f;
+    float elevationAmplitude  = 0.05f;
     float viewReliefBlocks    = 35.0f;
     float jaggednessBoost     = 0.06f;
-    float mountainFactor      = 0.65f;
-    float canyonDepth         = 0.25f;
+    float mountainFactor      = 0.85f;
+    float canyonDepth         = 0.12f;
     int   peakHeight          = 314;
     float oceanProtectionMin  = -0.50f;
     float oceanProtectionMax  = -0.44f;
@@ -26,8 +27,8 @@ struct OverworldMacroConfig {
 // 权重是各地貌的相对权重，全部为 0 时等同原版。
 struct LandformConfig {
     bool  enabled             = true;
-    int   provinceSize        = 1400;
-    int   blendWidth          = 250;
+    int   provinceSize        = 2600;
+    int   blendWidth          = 360;
     float vanillaWeight       = 4.0f;
     float hillsWeight         = 3.0f;
     float plateauWeight       = 2.0f;
@@ -41,18 +42,18 @@ struct LandformConfig {
     float riftWeight          = 0.8f;
     // 分区个体差异 [0, 1]：每个分区独立抽取振幅、尺度、走向与变体，同类地貌各不相同。
     float cellVariation       = 0.4f;
-    float hillsAmplitude      = 0.28f;
-    float plateauHeight       = 0.50f;
+    float hillsAmplitude      = 0.14f;
+    float plateauHeight       = 0.30f;
     int   plateauStep         = 18;
     float alpineHeight        = 1.00f;
     float karstHeight         = 0.50f;
     int   karstSpacing        = 80;
-    float basinDepth          = 0.22f;
-    float cuestaHeight        = 0.38f;
-    float foldedHeight        = 0.50f;
+    float basinDepth          = 0.14f;
+    float cuestaHeight        = 0.22f;
+    float foldedHeight        = 0.30f;
     float volcanoHeight       = 0.85f;
     int   volcanoSpacing      = 900;
-    float butteHeight         = 0.50f;
+    float butteHeight         = 0.30f;
     int   butteSpacing        = 240;
 };
 
@@ -122,19 +123,32 @@ struct SurfaceDecorationConfig {
     int  waterfallChance      = 10;
 };
 
+struct TerrainPreset {
+    std::string_view     name;
+    OverworldMacroConfig overworld{};
+    LandformConfig       landforms{};
+    CoastConfig          coast{};
+    OceanConfig          ocean{};
+    CaveConfig           caves{};
+    NetherConfig         nether{};
+    EndConfig            end{};
+};
+
+inline constexpr TerrainPreset kGrandTerrainPreset{.name = "grand"};
+
 struct Config {
-    int                     version          = 5;
-    ll::io::LogLevel        logLevel         = ll::io::LogLevel::Info;
-    std::string             language         = "zh_CN";
-    bool                    enabled          = true;
-    std::string             preset           = "grand";
-    OverworldMacroConfig    overworld{};
-    LandformConfig          landforms{};
-    CoastConfig             coast{};
-    OceanConfig             ocean{};
-    CaveConfig              caves{};
-    NetherConfig            nether{};
-    EndConfig               end{};
+    int                     version   = 5;
+    ll::io::LogLevel        logLevel  = ll::io::LogLevel::Info;
+    std::string             language  = "zh_CN";
+    bool                    enabled   = true;
+    std::string             preset    = std::string(kGrandTerrainPreset.name);
+    OverworldMacroConfig    overworld = kGrandTerrainPreset.overworld;
+    LandformConfig          landforms = kGrandTerrainPreset.landforms;
+    CoastConfig             coast     = kGrandTerrainPreset.coast;
+    OceanConfig             ocean     = kGrandTerrainPreset.ocean;
+    CaveConfig              caves     = kGrandTerrainPreset.caves;
+    NetherConfig            nether    = kGrandTerrainPreset.nether;
+    EndConfig               end       = kGrandTerrainPreset.end;
     SurfaceDecorationConfig decoration{};
 };
 

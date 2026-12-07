@@ -3,6 +3,7 @@
 #include "Core/Noise/Noise.h"
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 
 namespace terra_reshape::worldgen {
 
@@ -616,194 +617,147 @@ int estimatePreliminarySurfaceY(float offset, float factor, int minY, int maxY) 
 }
 
 bool applyTerrainPreset(Config& config, std::string_view presetName) {
-    auto& ow = config.overworld;
-    auto& lf = config.landforms;
-    auto& co = config.coast;
-    auto& cv = config.caves;
-    auto& nt = config.nether;
-    auto& ed = config.end;
+    // 各预设以 grand 为基准，只列出不同的参数。
+    static constexpr TerrainPreset presets[] = {
+        kGrandTerrainPreset,
+        {
+            .name = "vanilla_plus",
+            .overworld = {
+                .elevationAmplitude = 0.03f,
+                .viewReliefBlocks   = 42.0f,
+                .jaggednessBoost    = 0.03f,
+                .mountainFactor     = 0.92f,
+                .canyonDepth        = 0.06f,
+                .peakHeight         = 307,
+                .oceanProtectionMax = -0.42f,
+            },
+            .landforms = {
+                .provinceSize   = 2200,
+                .blendWidth     = 400,
+                .vanillaWeight  = 14.0f,
+                .plateauWeight  = 1.0f,
+                .alpineWeight   = 1.5f,
+                .karstWeight    = 0.5f,
+                .basinWeight    = 0.5f,
+                .cuestaWeight   = 0.8f,
+                .foldedWeight   = 0.6f,
+                .volcanoWeight  = 0.2f,
+                .butteWeight    = 0.6f,
+                .riftWeight     = 0.4f,
+                .cellVariation  = 0.3f,
+                .hillsAmplitude = 0.10f,
+                .plateauHeight  = 0.20f,
+                .plateauStep    = 16,
+                .alpineHeight   = 0.70f,
+                .karstHeight    = 0.28f,
+                .karstSpacing   = 72,
+                .basinDepth     = 0.10f,
+                .cuestaHeight   = 0.15f,
+                .foldedHeight   = 0.20f,
+                .volcanoHeight  = 0.55f,
+                .volcanoSpacing = 1000,
+                .butteHeight    = 0.20f,
+                .butteSpacing   = 260,
+            },
+            .coast = {
+                .vanillaWeight  = 3.0f,
+                .cliffWeight    = 1.0f,
+                .stackWeight    = 0.6f,
+                .fjordWeight    = 0.4f,
+                .duneWeight     = 0.55f,
+                .spitWeight     = 0.30f,
+                .platformWeight = 0.35f,
+                .cliffHeight    = 0.10f,
+                .stackHeight    = 0.14f,
+                .stackSpacing   = 80,
+                .fjordFloorY    = 46,
+            },
+            .caves  = {.cavernStrength = 0.20f, .fissureStrength = 0.15f},
+            .nether = {.hallOpenness = 0.18f, .pillarStrength = 0.15f},
+            .end    = {.outerIslandBoost = 0.20f, .verticalLayering = 0.15f},
+        },
+        {
+            .name = "extreme",
+            .overworld = {
+                .continentScale     = 1.3f,
+                .elevationAmplitude = 0.08f,
+                .viewReliefBlocks   = 60.0f,
+                .jaggednessBoost    = 0.14f,
+                .mountainFactor     = 0.72f,
+                .canyonDepth        = 0.22f,
+                .peakHeight         = 315,
+            },
+            .landforms = {
+                .provinceSize   = 3200,
+                .blendWidth     = 420,
+                .vanillaWeight  = 1.0f,
+                .hillsWeight    = 2.0f,
+                .plateauWeight  = 2.5f,
+                .alpineWeight   = 3.0f,
+                .karstWeight    = 1.5f,
+                .cuestaWeight   = 1.5f,
+                .foldedWeight   = 1.5f,
+                .volcanoWeight  = 1.0f,
+                .butteWeight    = 1.2f,
+                .riftWeight     = 1.1f,
+                .cellVariation  = 0.55f,
+                .hillsAmplitude = 0.20f,
+                .plateauHeight  = 0.42f,
+                .plateauStep    = 22,
+                .alpineHeight   = 1.35f,
+                .karstHeight    = 0.65f,
+                .karstSpacing   = 88,
+                .basinDepth     = 0.18f,
+                .cuestaHeight   = 0.30f,
+                .foldedHeight   = 0.42f,
+                .volcanoHeight  = 1.10f,
+                .volcanoSpacing = 800,
+                .butteHeight    = 0.42f,
+                .butteSpacing   = 220,
+            },
+            .coast = {
+                .regionSize     = 1000,
+                .vanillaWeight  = 0.8f,
+                .cliffWeight    = 2.0f,
+                .stackWeight    = 1.4f,
+                .fjordWeight    = 1.2f,
+                .duneWeight     = 1.0f,
+                .spitWeight     = 0.70f,
+                .platformWeight = 0.85f,
+                .cliffHeight    = 0.22f,
+                .stackHeight    = 0.28f,
+                .stackSpacing   = 64,
+                .fjordFloorY    = 30,
+            },
+            .caves  = {.cavernStrength = 0.50f, .fissureStrength = 0.40f},
+            .nether = {.hallOpenness = 0.45f, .pillarStrength = 0.40f},
+            .end    = {.outerIslandBoost = 0.55f, .verticalLayering = 0.48f},
+        },
+    };
 
-    if (presetName == "vanilla_plus") {
-        config.preset         = "vanilla_plus";
-        ow.continentScale     = 1.0f;
-        ow.elevationAmplitude = 0.03f;
-        ow.viewReliefBlocks   = 42.0f;
-        ow.jaggednessBoost    = 0.03f;
-        ow.mountainFactor     = 0.92f;
-        ow.canyonDepth        = 0.06f;
-        ow.peakHeight         = 307;
-        ow.oceanProtectionMin = -0.50f;
-        ow.oceanProtectionMax = -0.42f;
-        lf.enabled            = true;
-        lf.provinceSize       = 2200;
-        lf.blendWidth         = 400;
-        lf.vanillaWeight      = 14.0f;
-        lf.hillsWeight        = 3.0f;
-        lf.plateauWeight      = 1.0f;
-        lf.alpineWeight       = 1.5f;
-        lf.karstWeight        = 0.5f;
-        lf.basinWeight        = 0.5f;
-        lf.hillsAmplitude     = 0.10f;
-        lf.plateauHeight      = 0.20f;
-        lf.plateauStep        = 16;
-        lf.alpineHeight       = 0.70f;
-        lf.karstHeight        = 0.28f;
-        lf.karstSpacing       = 72;
-        lf.basinDepth         = 0.10f;
-        lf.cuestaWeight       = 0.8f;
-        lf.foldedWeight       = 0.6f;
-        lf.volcanoWeight      = 0.2f;
-        lf.butteWeight        = 0.6f;
-        lf.riftWeight         = 0.4f;
-        lf.cellVariation      = 0.3f;
-        lf.cuestaHeight       = 0.15f;
-        lf.foldedHeight       = 0.20f;
-        lf.volcanoHeight      = 0.55f;
-        lf.volcanoSpacing     = 1000;
-        lf.butteHeight        = 0.20f;
-        lf.butteSpacing       = 260;
-        co.enabled            = true;
-        co.regionSize         = 900;
-        co.vanillaWeight      = 3.0f;
-        co.cliffWeight        = 1.0f;
-        co.stackWeight        = 0.6f;
-        co.fjordWeight        = 0.4f;
-        co.duneWeight         = 0.55f;
-        co.spitWeight         = 0.30f;
-        co.platformWeight     = 0.35f;
-        co.cliffHeight        = 0.10f;
-        co.stackHeight        = 0.14f;
-        co.stackSpacing       = 80;
-        co.fjordFloorY        = 46;
-        cv.cavernStrength     = 0.20f;
-        cv.fissureStrength    = 0.15f;
-        nt.hallOpenness       = 0.18f;
-        nt.pillarStrength     = 0.15f;
-        ed.outerIslandBoost   = 0.20f;
-        ed.verticalLayering   = 0.15f;
-        return true;
+    auto const* preset = std::ranges::find(presets, presetName, &TerrainPreset::name);
+    if (preset == std::end(presets)) {
+        return false;
     }
-    if (presetName == "grand") {
-        config.preset         = "grand";
-        ow.continentScale     = 1.0f;
-        ow.elevationAmplitude = 0.05f;
-        ow.viewReliefBlocks   = 35.0f;
-        ow.jaggednessBoost    = 0.06f;
-        ow.mountainFactor     = 0.85f;
-        ow.canyonDepth        = 0.12f;
-        ow.peakHeight         = 314;
-        ow.oceanProtectionMin = -0.50f;
-        ow.oceanProtectionMax = -0.44f;
-        lf.enabled            = true;
-        lf.provinceSize       = 2600;
-        lf.blendWidth         = 360;
-        lf.vanillaWeight      = 4.0f;
-        lf.hillsWeight        = 3.0f;
-        lf.plateauWeight      = 2.0f;
-        lf.alpineWeight       = 2.0f;
-        lf.karstWeight        = 1.0f;
-        lf.basinWeight        = 1.0f;
-        lf.hillsAmplitude     = 0.14f;
-        lf.plateauHeight      = 0.30f;
-        lf.plateauStep        = 18;
-        lf.alpineHeight       = 1.00f;
-        lf.karstHeight        = 0.50f;
-        lf.karstSpacing       = 80;
-        lf.basinDepth         = 0.14f;
-        lf.cuestaWeight       = 1.2f;
-        lf.foldedWeight       = 1.0f;
-        lf.volcanoWeight      = 0.5f;
-        lf.butteWeight        = 1.0f;
-        lf.riftWeight         = 0.8f;
-        lf.cellVariation      = 0.4f;
-        lf.cuestaHeight       = 0.22f;
-        lf.foldedHeight       = 0.30f;
-        lf.volcanoHeight      = 0.85f;
-        lf.volcanoSpacing     = 900;
-        lf.butteHeight        = 0.30f;
-        lf.butteSpacing       = 240;
-        co.enabled            = true;
-        co.regionSize         = 900;
-        co.vanillaWeight      = 1.5f;
-        co.cliffWeight        = 1.5f;
-        co.stackWeight        = 1.0f;
-        co.fjordWeight        = 0.8f;
-        co.duneWeight         = 0.85f;
-        co.spitWeight         = 0.55f;
-        co.platformWeight     = 0.60f;
-        co.cliffHeight        = 0.16f;
-        co.stackHeight        = 0.20f;
-        co.stackSpacing       = 72;
-        co.fjordFloorY        = 38;
-        cv.cavernStrength     = 0.35f;
-        cv.fissureStrength    = 0.25f;
-        nt.hallOpenness       = 0.30f;
-        nt.pillarStrength     = 0.25f;
-        ed.outerIslandBoost   = 0.35f;
-        ed.verticalLayering   = 0.30f;
-        return true;
-    }
-    if (presetName == "extreme") {
-        config.preset         = "extreme";
-        ow.continentScale     = 1.3f;
-        ow.elevationAmplitude = 0.08f;
-        ow.viewReliefBlocks   = 60.0f;
-        ow.jaggednessBoost    = 0.14f;
-        ow.mountainFactor     = 0.72f;
-        ow.canyonDepth        = 0.22f;
-        ow.peakHeight         = 315;
-        ow.oceanProtectionMin = -0.50f;
-        ow.oceanProtectionMax = -0.44f;
-        lf.enabled            = true;
-        lf.provinceSize       = 3200;
-        lf.blendWidth         = 420;
-        lf.vanillaWeight      = 1.0f;
-        lf.hillsWeight        = 2.0f;
-        lf.plateauWeight      = 2.5f;
-        lf.alpineWeight       = 3.0f;
-        lf.karstWeight        = 1.5f;
-        lf.basinWeight        = 1.0f;
-        lf.hillsAmplitude     = 0.20f;
-        lf.plateauHeight      = 0.42f;
-        lf.plateauStep        = 22;
-        lf.alpineHeight       = 1.35f;
-        lf.karstHeight        = 0.65f;
-        lf.karstSpacing       = 88;
-        lf.basinDepth         = 0.18f;
-        lf.cuestaWeight       = 1.5f;
-        lf.foldedWeight       = 1.5f;
-        lf.volcanoWeight      = 1.0f;
-        lf.butteWeight        = 1.2f;
-        lf.riftWeight         = 1.1f;
-        lf.cellVariation      = 0.55f;
-        lf.cuestaHeight       = 0.30f;
-        lf.foldedHeight       = 0.42f;
-        lf.volcanoHeight      = 1.10f;
-        lf.volcanoSpacing     = 800;
-        lf.butteHeight        = 0.42f;
-        lf.butteSpacing       = 220;
-        co.enabled            = true;
-        co.regionSize         = 1000;
-        co.vanillaWeight      = 0.8f;
-        co.cliffWeight        = 2.0f;
-        co.stackWeight        = 1.4f;
-        co.fjordWeight        = 1.2f;
-        co.duneWeight         = 1.0f;
-        co.spitWeight         = 0.70f;
-        co.platformWeight     = 0.85f;
-        co.cliffHeight        = 0.22f;
-        co.stackHeight        = 0.28f;
-        co.stackSpacing       = 64;
-        co.fjordFloorY        = 30;
-        cv.cavernStrength     = 0.50f;
-        cv.fissureStrength    = 0.40f;
-        nt.hallOpenness       = 0.45f;
-        nt.pillarStrength     = 0.40f;
-        ed.outerIslandBoost   = 0.55f;
-        ed.verticalLayering   = 0.48f;
-        return true;
-    }
-    return false;
+
+    auto overworld = preset->overworld;
+    overworld.enabled           = config.overworld.enabled;
+    overworld.villages          = config.overworld.villages;
+    overworld.volumetricTerrain = config.overworld.volumetricTerrain;
+
+    config.preset    = preset->name;
+    config.overworld = overworld;
+    config.landforms = preset->landforms;
+    config.coast     = preset->coast;
+    config.ocean     = preset->ocean;
+
+    config.caves.cavernStrength   = preset->caves.cavernStrength;
+    config.caves.fissureStrength  = preset->caves.fissureStrength;
+    config.nether.hallOpenness    = preset->nether.hallOpenness;
+    config.nether.pillarStrength  = preset->nether.pillarStrength;
+    config.end.outerIslandBoost   = preset->end.outerIslandBoost;
+    config.end.verticalLayering   = preset->end.verticalLayering;
+    return true;
 }
 
 } // namespace terra_reshape::worldgen
