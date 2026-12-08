@@ -138,8 +138,8 @@ void netherPrepareDetour(
                     continue;
                 }
 
-                // 1. Towering volcanic pillars (solidify air into massive netherrack columns that taper smoothly).
-                if (pillarMask > 0.04f && cur == airBlock) {
+                // 1. 逐渐收窄的火山石柱穿过空气和岩浆向下延伸。
+                if (pillarMask > 0.04f && (cur == airBlock || cur == lavaBlock)) {
                     float const taper = 1.0f - 0.35f * std::sin(static_cast<float>(y - floorY) / static_cast<float>(ceilingY - floorY) * 3.14159265f);
                     float const warp3D = pillarNoise.at(y);
                     if (pillarMask * taper + warp3D * 0.14f > 0.22f) {

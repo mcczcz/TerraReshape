@@ -30,6 +30,8 @@
 #include <cstdlib>
 #include <cstdint>
 #include <initializer_list>
+#include <memory>
+#include <mutex>
 #include <ranges>
 #include <string>
 #include <string_view>
@@ -478,14 +480,70 @@ struct StrataColumn {
     }
 };
 
+struct SurfaceSample {
+    ProvinceClimate climate{};
+    LandformSurfaceProbe probe{};
+};
+
+using SurfaceSamples = std::array<SurfaceSample, 25>;
+
+std::shared_ptr<SurfaceSamples const> surfaceSamplesAt(
+    std::shared_ptr<Config const> const& config, OverworldNoises3d const* noises, uint64_t seed, int chunkX, int chunkZ
+) {
+    if (!noises) {
+        static auto const empty = std::make_shared<SurfaceSamples const>();
+        return empty;
+    }
+
+    struct Entry {
+        std::mutex mutex;
+        std::shared_ptr<Config const> config;
+        OverworldNoises3d const* noises{};
+        uint64_t seed{};
+        int x{}, z{};
+        std::shared_ptr<SurfaceSamples const> samples;
+    };
+    // 地表绘制和后处理可在不同线程运行，按附近区块复用采样。
+    constexpr unsigned span = 16;
+    static std::array<Entry, span * span> cache{};
+    auto& entry = cache[(static_cast<unsigned>(chunkX) % span) * span + static_cast<unsigned>(chunkZ) % span];
+    std::lock_guard lock(entry.mutex);
+    if (entry.config == config && entry.noises == noises && entry.seed == seed && entry.x == chunkX && entry.z == chunkZ) {
+        return entry.samples;
+    }
+
+    auto samples = std::make_shared<SurfaceSamples>();
+    bool const probeLandforms = config->overworld.enabled && (config->landforms.enabled || config->coast.enabled);
+    for (int i = 0; i < 5; ++i) {
+        for (int j = 0; j < 5; ++j) {
+            int const qx = chunkX * 4 + i, qz = chunkZ * 4 + j;
+            auto& sample = (*samples)[i * 5 + j];
+            sample.climate = sampleProvinceClimate(*noises, seed, qx * 4, qz * 4);
+            if (probeLandforms) {
+                float const offset = noises->computeNoiseValues({qx, qz}).offset;
+                sample.probe = probeLandformSurface(*config, qx * 4, qz * 4, seed, offset, noises);
+            }
+        }
+    }
+    entry.config = config;
+    entry.noises = noises;
+    entry.seed = seed;
+    entry.x = chunkX;
+    entry.z = chunkZ;
+    entry.samples = std::move(samples);
+    return entry.samples;
+}
+
 class TerrainColumns {
 protected:
-    TerrainColumns(::LevelChunk& chunk, uint64_t seed, OverworldNoises3d const* noises, Config const& config)
+    TerrainColumns(::LevelChunk& chunk, uint64_t seed, OverworldNoises3d const* noises,
+                   std::shared_ptr<Config const> const& config)
     : mChunk(chunk),
       mPal(palette()),
       mSeed(seed),
       mNoises(noises),
-      mConfig(config),
+      mConfigPtr(config),
+      mConfig(*mConfigPtr),
       mMinY(chunk.mMin->y),
       mMinX(chunk.mPosition->x * 16),
       mMinZ(chunk.mPosition->z * 16),
@@ -496,6 +554,7 @@ protected:
     Palette const& mPal;
     uint64_t       mSeed;
     OverworldNoises3d const* mNoises;
+    std::shared_ptr<Config const> mConfigPtr;
     Config const&  mConfig;
     int            mMinY;
     int            mMinX;
@@ -504,7 +563,7 @@ protected:
     int            mChunkZ;
 
     std::array<ColumnInfo, 18 * 18> mCols{};
-    std::array<LandformSurfaceProbe, 25> mProbeGrid{};
+    std::shared_ptr<SurfaceSamples const> mSurfaceSamples;
 
     [[nodiscard]] static int idx(int x, int z) { return (x + 1) * 18 + z + 1; }
 
@@ -566,20 +625,8 @@ protected:
 
     template <class ScanGround>
     void sampleColumns(ScanGround scanGround) {
-        std::array<ProvinceClimate, 25> climates{};
-        if (mNoises) {
-            for (int i = 0; i < 5; ++i)
-                for (int j = 0; j < 5; ++j)
-                    climates[i * 5 + j] = sampleProvinceClimate(*mNoises, mSeed, mMinX + 4 * i, mMinZ + 4 * j);
-        }
-        if (mNoises && mConfig.overworld.enabled && (mConfig.landforms.enabled || mConfig.coast.enabled)) {
-            for (int i = 0; i < 5; ++i) {
-                for (int j = 0; j < 5; ++j) {
-                    float const offset = mNoises->computeNoiseValues({mChunkX * 4 + i, mChunkZ * 4 + j}).offset;
-                    mProbeGrid[i * 5 + j] = probeLandformSurface(mConfig, mMinX + 4 * i, mMinZ + 4 * j, mSeed, offset, mNoises);
-                }
-            }
-        }
+        mSurfaceSamples = surfaceSamplesAt(mConfigPtr, mNoises, mSeed, mChunkX, mChunkZ);
+        auto const& samples = *mSurfaceSamples;
         for (int x = 0; x < 16; ++x) {
             for (int z = 0; z < 16; ++z) {
                 ColumnInfo& c = mCols[idx(x, z)];
@@ -595,11 +642,10 @@ protected:
                 for (int i = 0; i < 2; ++i) {
                     for (int j = 0; j < 2; ++j) {
                         float const w = (i ? fx : 1.0f - fx) * (j ? fz : 1.0f - fz);
-                        auto const index = (x / 4 + i) * 5 + z / 4 + j;
-                        auto const& p = mProbeGrid[index];
-                        c.climate.cold += w * climates[index].cold;
-                        c.climate.hotDry += w * climates[index].hotDry;
-                        c.climate.wet += w * climates[index].wet;
+                        auto const& [climate, p] = samples[(x / 4 + i) * 5 + z / 4 + j];
+                        c.climate.cold += w * climate.cold;
+                        c.climate.hotDry += w * climate.hotDry;
+                        c.climate.wet += w * climate.wet;
                         c.probe.duneCoast += w * p.duneCoast;
                         c.probe.shorePlatform += w * p.shorePlatform;
                         c.probe.deposits.add(p.deposits, w);
@@ -680,7 +726,7 @@ class SurfacePainter : private TerrainColumns {
 public:
     SurfacePainter(LevelChunk& chunk, TerrainVolume const& volume, core::GeneratorBinding binding,
                    std::shared_ptr<Config const> const& config, bool paintRiverBars)
-    : TerrainColumns(chunk, binding.seed, binding.noises, *config), mVolume(volume), mConfigPtr(config) {
+    : TerrainColumns(chunk, binding.seed, binding.noises, config), mVolume(volume) {
         if (paintRiverBars && mNoises) {
             for (int i = 0; i < 5; ++i)
                 for (int j = 0; j < 5; ++j)
@@ -718,7 +764,6 @@ public:
 
 private:
     TerrainVolume const& mVolume;
-    std::shared_ptr<Config const> mConfigPtr;
     std::array<std::array<float, 5>, 5> mPointBars{};
     Block const& blockAt(int x, int y, int z) const { return *mVolume.at(x, y, z); }
     bool isSnowLayer(int x, int y, int z) const {
@@ -1130,7 +1175,8 @@ private:
 
 class ChunkDecorator : private TerrainColumns {
 public:
-    ChunkDecorator(LevelChunk& chunk, BlockSource& region, uint64_t seed, OverworldNoises3d const* noises, Config const& config)
+    ChunkDecorator(LevelChunk& chunk, BlockSource& region, uint64_t seed, OverworldNoises3d const* noises,
+                   std::shared_ptr<Config const> const& config)
     : TerrainColumns(chunk, seed, noises, config), mRegion(region) {}
 
     void run(std::optional<BreachSite> const& breach) {
@@ -1969,7 +2015,7 @@ private:
         // 半径最多两格，中心最近的 4 格采样点必落在本区块的共享网格内。
         int const i = (cx - mMinX + 2) / 4;
         int const j = (cz - mMinZ + 2) / 4;
-        auto const& center = mProbeGrid[i * 5 + j];
+        auto const& center = (*mSurfaceSamples)[i * 5 + j].probe;
         bool const talusPile = noise::hashToUnit(noise::rehash(h, 3)) < center.talus;
         bool const rocky = center.dominant == Landform::Hills || center.dominant == Landform::Alpine
                         || center.dominant == Landform::Karst || center.volcanic > 0.35f
@@ -2146,7 +2192,7 @@ private:
 struct TreePlacementArea {
     ::ChunkViewSource& view;
     core::GeneratorBinding binding;
-    Config const& config;
+    std::shared_ptr<Config const> const& config;
     std::optional<::BlockSource> region;
     ::LevelChunk* sampledChunk{};
     std::unique_ptr<ChunkDecorator> sampled;
@@ -2178,7 +2224,7 @@ LL_TYPE_INSTANCE_HOOK(
     auto const& ctx = core::WorldContext::getInstance();
     auto binding = ctx.find(this);
     if (!binding) binding = core::GeneratorBinding{ctx.latestSeed(core::DimensionKind::Overworld)};
-    TreePlacementArea area{view, *binding, *config};
+    TreePlacementArea area{view, *binding, config};
     struct RestoreScope {
         TreePlacementArea* previous;
         ~RestoreScope() { treePlacementArea = previous; }
@@ -2241,7 +2287,7 @@ LL_TYPE_INSTANCE_HOOK(
         auto const& cp = chunk.mPosition.get();
         auto const breach = noises && !chunkPosNeedsBlending(cp)
             ? BreachSite::sample(config, cp.x * 16, cp.z * 16, seed, *noises) : std::nullopt;
-        ChunkDecorator{chunk, region, seed, noises, *config}.run(breach);
+        ChunkDecorator{chunk, region, seed, noises, config}.run(breach);
     }
     if (config->enabled && config->overworld.enabled && config->overworld.villages) {
         if (auto binding = core::WorldContext::getInstance().find(this))

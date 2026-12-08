@@ -70,7 +70,7 @@ struct Column {
     float slope, downwind;
     float caveRegion;
     KarstArchColumn arch;
-    std::optional<BreachSite> breach;
+    std::optional<BreachSite> breach{};
     Kind surface{Kind::Original};
 };
 
@@ -101,8 +101,7 @@ Column columnAt(World const& world, Snapshot const& cfg, int qx, int qz, Entry c
             caveRegion = noise::fbm2D(x / 320.0, z / 320.0, noise::deriveSeed(world.seed, 0xCAFE102ull), 3);
     }
     int const height = estimatePreliminarySurfaceY(entry.offset, entry.factor, world.minY, world.maxY);
-    Column column{t, entry, x, z, height, std::hypot(dx, dz), dx * world.windX + dz * world.windZ, caveRegion, arch,
-            BreachSite::sample(cfg, x, z, world.seed, world.noises)};
+    Column column{t, entry, x, z, height, std::hypot(dx, dz), dx * world.windX + dz * world.windZ, caveRegion, arch};
     column.surface = classifySurface(column, *cfg);
     return column;
 }
@@ -249,8 +248,10 @@ struct Query {
     }
 
     Column const& column(int x, int z) {
-        if (!last || (last->x >> 2) != (x >> 2) || (last->z >> 2) != (z >> 2))
+        if (!last || (last->x >> 2) != (x >> 2) || (last->z >> 2) != (z >> 2)) {
             last = columnAt(world, config, x >> 2, z >> 2);
+            last->breach = BreachSite::sample(config, last->x, last->z, world.seed, world.noises);
+        }
         return *last;
     }
 };
@@ -511,11 +512,13 @@ private:
     void overlay(Snapshot const& snapshot, BlockPos min, int height,
                  ChunkLocalNoiseCache const& cache, Write write) const {
         auto const first = cache.mFirstQuartPos.get();
+        auto const breach = BreachSite::sample(snapshot, min.x, min.z, world.seed, world.noises);
         for (int x = 0; x < 16; x += 4) {
             for (int z = 0; z < 16; z += 4) {
                 int const qx = (min.x + x) >> 2, qz = (min.z + z) >> 2;
                 auto const& entry = cache.mNoiseCacheEntries.get()[(qx - first.x) * cache.mCellCountXZ + qz - first.z];
                 auto col = columnAt(world, snapshot, qx, qz, &entry);
+                col.breach = breach;
                 for (int y = 0; y < height; y += 4) {
                     auto* b = choose(col, min.y + y, *snapshot);
                     if (!b) continue;
