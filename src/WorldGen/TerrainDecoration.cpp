@@ -735,6 +735,7 @@ public:
     }
 
     void run() {
+        if (!mPal.air) return;
         sampleColumns([&](int x, int z, ColumnInfo& c) {
             c.canopy = mVolume.top(x, z, mPal.air);
             c.y = c.canopy;
@@ -1277,6 +1278,7 @@ private:
     }
 
     void placePlant(int x, int y, int z, ::Block const* plant) {
+        if (y < mMinY || y >= mRegion.getMaxHeight()) return;
         if (plant && blockAt(x, y, z).isAir() && plant->canSurvive(mRegion, pos(x, y, z)))
             set(x, y, z, *plant);
     }
@@ -1387,6 +1389,7 @@ private:
         }
         if (!c.valid || !allowsGrass(c.biome) || nearBlockedColumn(x, z)
             || (c.y >= snowLineAt(x, z) && c.kind != Kind::Tepui && c.kind != Kind::AlpineMeadow) || groundSlope(x, z) > 2) return;
+        if (c.y + 1 >= mRegion.getMaxHeight()) return;
         auto const above = pos(x, c.y + 1, z);
         if (!mRegion.getBlock(above).isAir() || !mPal.plantSoil.contains(blockAt(x, c.y, z))) return;
 
@@ -1732,6 +1735,7 @@ private:
     struct TreeVoxel { int x, y, z; ::Block const* block; };
 
     bool acceptsRoot(int x, int y, int z) const {
+        if (y >= mRegion.getMaxHeight()) return false;
         auto const& b = blockAt(x, y, z);
         return b.isAir() || &b == mPal.shortGrass || &b == mPal.fern || &b == mPal.mossCarpet
             || isLakeVegetation(b.getTypeName());

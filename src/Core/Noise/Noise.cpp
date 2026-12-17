@@ -6,14 +6,14 @@ namespace terra_reshape::noise {
 
 namespace {
 
-[[nodiscard]] inline uint32_t hash2D(int32_t x, int32_t z, uint64_t seed) noexcept {
+[[nodiscard]] inline uint32_t hash2D(int64_t x, int64_t z, uint64_t seed) noexcept {
     uint64_t h = seed;
     h ^= static_cast<uint64_t>(static_cast<uint32_t>(x)) * 0x9E3779B185EBCA87ull;
     h ^= static_cast<uint64_t>(static_cast<uint32_t>(z)) * 0xC2B2AE3D27D4EB4Full;
     return static_cast<uint32_t>(splitMix64(h));
 }
 
-[[nodiscard]] inline uint32_t hash3D(int32_t x, int32_t y, int32_t z, uint64_t seed) noexcept {
+[[nodiscard]] inline uint32_t hash3D(int64_t x, int64_t y, int64_t z, uint64_t seed) noexcept {
     uint64_t h = seed;
     h ^= static_cast<uint64_t>(static_cast<uint32_t>(x)) * 0x9E3779B185EBCA87ull;
     h ^= static_cast<uint64_t>(static_cast<uint32_t>(y)) * 0xC2B2AE3D27D4EB4Full;
@@ -46,8 +46,8 @@ template <bool WithGradient>
 NoiseGradient2D samplePerlin2D(double x, double z, uint64_t seed) noexcept {
     double const  fx = std::floor(x);
     double const  fz = std::floor(z);
-    int32_t const xi = static_cast<int32_t>(fx);
-    int32_t const zi = static_cast<int32_t>(fz);
+    int64_t const xi = static_cast<int64_t>(fx);
+    int64_t const zi = static_cast<int64_t>(fz);
     float const   dx = static_cast<float>(x - fx);
     float const   dz = static_cast<float>(z - fz);
 
@@ -88,11 +88,11 @@ NoiseGradient2D gullies2D(double x, double z, float slopeX, float slopeZ, uint64
     if (length < 1e-6f) return {};
     constexpr float tau = 6.2831853f;
     float const kx = -tau * slopeZ / length, kz = tau * slopeX / length;
-    auto const x0 = static_cast<int32_t>(std::floor(x - 1.5));
-    auto const z0 = static_cast<int32_t>(std::floor(z - 1.5));
+    auto const x0 = static_cast<int64_t>(std::floor(x - 1.5));
+    auto const z0 = static_cast<int64_t>(std::floor(z - 1.5));
     NoiseGradient2D sum{}, weights{};
-    for (int iz = z0; iz <= z0 + 3; ++iz) {
-        for (int ix = x0; ix <= x0 + 3; ++ix) {
+    for (int64_t iz = z0; iz <= z0 + 3; ++iz) {
+        for (int64_t ix = x0; ix <= x0 + 3; ++ix) {
             uint32_t const h = hash2D(ix, iz, seed);
             float const dx = static_cast<float>(ix - x) + hashToUnit(h);
             float const dz = static_cast<float>(iz - z) + hashToUnit(rehash(h, 1));
@@ -141,7 +141,7 @@ float erosionRidges2D(double x, double z, uint64_t seed, int octaves) noexcept {
 }
 
 CellularDistances worley2D(double x, double z, uint64_t seed) noexcept {
-    auto const cx = static_cast<int32_t>(std::floor(x)), cz = static_cast<int32_t>(std::floor(z));
+    auto const cx = static_cast<int64_t>(std::floor(x)), cz = static_cast<int64_t>(std::floor(z));
     float const fx = static_cast<float>(x - cx), fz = static_cast<float>(z - cz);
     float first = 9, second = 9;
     for (int dz = -2; dz <= 2; ++dz) {
@@ -165,9 +165,9 @@ float perlin3D(double x, double y, double z, uint64_t seed) noexcept {
     double const  fx = std::floor(x);
     double const  fy = std::floor(y);
     double const  fz = std::floor(z);
-    int32_t const xi = static_cast<int32_t>(fx);
-    int32_t const yi = static_cast<int32_t>(fy);
-    int32_t const zi = static_cast<int32_t>(fz);
+    int64_t const xi = static_cast<int64_t>(fx);
+    int64_t const yi = static_cast<int64_t>(fy);
+    int64_t const zi = static_cast<int64_t>(fz);
     float const   dx = static_cast<float>(x - fx);
     float const   dy = static_cast<float>(y - fy);
     float const   dz = static_cast<float>(z - fz);

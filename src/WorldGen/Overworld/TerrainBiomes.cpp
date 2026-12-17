@@ -35,6 +35,13 @@ using Entry = ChunkLocalNoiseCache::CacheEntry;
 using Volume = ChunkVolume::VolumeOf<Biome>;
 using Snapshot = std::shared_ptr<Config const>;
 
+bool hasBiomeStorage(Volume const& volume, size_t count) {
+    auto const& sections = volume.mSubChunkVectors;
+    return sections.size() >= count && std::ranges::all_of(sections, [](auto const& section) {
+        return section.size() >= 16 * 16 * 16;
+    });
+}
+
 using Kind = TerrainBiome;
 
 struct World {
@@ -329,7 +336,7 @@ public:
         }
         auto volume = inner->getBiomeVolumeToFill(height, min, seed, cache);
         auto cfg = activeConfig();
-        if (cfg && !volume.mSubChunkVectors.empty() && !world.owner.chunkPosNeedsBlending(ChunkPos(min)))
+        if (cfg && hasBiomeStorage(volume, 1) && !world.owner.chunkPosNeedsBlending(ChunkPos(min)))
             overlay(cfg, min, static_cast<int>(volume.mSubChunkVectors.size()) * 16, *cache, [&](int x, int y, int z, Biome const* b) {
                 volume.mSubChunkVectors[y >> 4][(x << 8) | (z << 4) | (y & 15)] = b;
             });
@@ -357,11 +364,16 @@ public:
         }
         // 无命中时走原版压缩填充，避免为每个普通区块展开 16×16×height 个指针。
         std::optional<Volume> volume;
+        bool usable = false;
         overlay(cfg, min, height, *cache, [&](int x, int y, int z, Biome const* b) {
-            if (!volume) volume.emplace(inner->getBiomeVolumeToFill(height, min, chunk.mLevel.getSeed(), cache));
+            if (!volume) {
+                volume.emplace(inner->getBiomeVolumeToFill(height, min, chunk.mLevel.getSeed(), cache));
+                usable = hasBiomeStorage(*volume, count);
+            }
+            if (!usable) return;
             volume->mSubChunkVectors[y >> 4][(x << 8) | (z << 4) | (y & 15)] = b;
         });
-        if (volume) chunk.mBiomes->setBiomeFromVolume(*volume, count);
+        if (usable) chunk.mBiomes->setBiomeFromVolume(*volume, count);
         else inner->fillBiomes(chunk, cache);
     }
 
@@ -395,7 +407,7 @@ public:
         // 原版单点缓存不含配置版本。区域入口走同一个分类树，并按当次快照取值。
         auto const& p = opts.mBlockPos.get();
         auto area = getBiomeArea({p, p + BlockPos{1, 1, 1}}, 1, opts);
-        return area.mBiomes->front();
+        return area.mBiomes->empty() ? inner->_getBiome(opts) : area.mBiomes->front();
     }
 
     bool containsOnly(int x, int y, int z, int r, gsl::span<BiomeIdType const> allowed) const override {
@@ -512,12 +524,19 @@ private:
     void overlay(Snapshot const& snapshot, BlockPos min, int height,
                  ChunkLocalNoiseCache const& cache, Write write) const {
         auto const first = cache.mFirstQuartPos.get();
+        int const side = cache.mCellCountXZ;
+        auto const& entries = cache.mNoiseCacheEntries.get();
         auto const breach = BreachSite::sample(snapshot, min.x, min.z, world.seed, world.noises);
         for (int x = 0; x < 16; x += 4) {
             for (int z = 0; z < 16; z += 4) {
                 int const qx = (min.x + x) >> 2, qz = (min.z + z) >> 2;
-                auto const& entry = cache.mNoiseCacheEntries.get()[(qx - first.x) * cache.mCellCountXZ + qz - first.z];
-                auto col = columnAt(world, snapshot, qx, qz, &entry);
+                int const cx = qx - first.x, cz = qz - first.z;
+                Entry const* entry = nullptr;
+                if (cx >= 0 && cx < side && cz >= 0 && cz < side) {
+                    auto const index = static_cast<size_t>(cx) * side + cz;
+                    if (index < entries.size()) entry = &entries[index];
+                }
+                auto col = columnAt(world, snapshot, qx, qz, entry);
                 col.breach = breach;
                 for (int y = 0; y < height; y += 4) {
                     auto* b = choose(col, min.y + y, *snapshot);
@@ -548,11 +567,13 @@ LL_STATIC_HOOK(ClimateCacheHook, ll::memory::HookPriority::Normal,
     if (!world) return cache;
     Query q{*world, cfg, true};
     auto const first = cache.mFirstQuartPos.get();
+    int const side = cache.mCellCountXZ;
+    if (side <= 0 || cache.mNoiseCacheEntries->size() < static_cast<size_t>(side) * side) return cache;
     for (int dx = 0; dx < cache.mCellCountXZ; ++dx) {
         for (int dz = 0; dz < cache.mCellCountXZ; ++dz) {
             int const x = first.x + dx, z = first.z + dz;
             if (q.keepBlended(x * 4, z * 4)) continue;
-            auto& e = cache.mNoiseCacheEntries.get()[dx * cache.mCellCountXZ + dz];
+            auto& e = cache.mNoiseCacheEntries.get()[static_cast<size_t>(dx) * side + dz];
             adjustClimate(e, probeBiomeTerrain(cfg, x, z, world->seed, noises));
         }
     }

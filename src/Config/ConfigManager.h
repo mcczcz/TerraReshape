@@ -4,6 +4,7 @@
 #include <atomic>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 
 namespace terra_reshape {
 
@@ -25,6 +26,7 @@ private:
     ConfigManager& operator=(ConfigManager&&)      = delete;
 
     std::atomic<std::shared_ptr<Config const>> mConfig;
+    std::mutex              mWriteMutex;
     std::filesystem::path   mConfigPath;
 };
 

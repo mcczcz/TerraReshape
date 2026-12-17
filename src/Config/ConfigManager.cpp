@@ -9,6 +9,7 @@
 #include <fmt/std.h>
 #include <fstream>
 #include <iterator>
+#include <stdexcept>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -26,15 +27,21 @@ struct Edit {
 
 // nlohmann 3.12 对字符串用解码后的长度计算起点，原文含转义符时要从结束引号回溯。
 size_t valueStart(std::string const& text, Json const& value) {
-    if (!value.is_string()) return value.start_pos();
-    size_t pos = value.end_pos() - 1;
+    size_t const end = value.end_pos();
+    if (end == 0 || end > text.size()) throw std::runtime_error("Invalid JSON value end");
+    if (!value.is_string()) {
+        if (value.start_pos() >= end) throw std::runtime_error("Invalid JSON value start");
+        return value.start_pos();
+    }
+    size_t pos = end - 1;
     while (pos > 0) {
         pos = text.rfind('"', pos - 1);
+        if (pos == std::string::npos) break;
         size_t slash = pos;
         while (slash > 0 && text[slash - 1] == '\\') --slash;
-        if ((pos - slash) % 2 == 0) break;
+        if ((pos - slash) % 2 == 0) return pos;
     }
-    return pos;
+    throw std::runtime_error("Missing JSON string opening quote");
 }
 
 void collectEdits(
@@ -86,14 +93,21 @@ Json parseConfig(std::string const& text) {
 
 void writeConfig(std::filesystem::path const& path, std::string const& content) {
     auto temp = path;
-    temp += ".tmp";
-    std::ofstream file;
-    file.exceptions(std::ios::failbit | std::ios::badbit);
-    file.open(temp, std::ios::binary | std::ios::trunc);
-    file.write(content.data(), static_cast<std::streamsize>(content.size()));
-    file.close();
-    if (!MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-        throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), "replace config");
+    static unsigned long long sequence = 0;
+    temp += fmt::format(".{}.{}.tmp", GetCurrentProcessId(), ++sequence);
+    try {
+        std::ofstream file;
+        file.exceptions(std::ios::failbit | std::ios::badbit);
+        file.open(temp, std::ios::binary | std::ios::trunc);
+        file.write(content.data(), static_cast<std::streamsize>(content.size()));
+        file.close();
+        if (!MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+            throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), "replace config");
+        }
+    } catch (...) {
+        std::error_code ignored;
+        std::filesystem::remove(temp, ignored);
+        throw;
     }
 }
 
@@ -109,6 +123,7 @@ ConfigManager::ConfigManager() : mConfig(std::make_shared<Config const>()) {}
 ConfigManager::~ConfigManager() = default;
 
 bool ConfigManager::load(std::filesystem::path const& path) {
+    std::lock_guard lock(mWriteMutex);
     mConfigPath = path;
     try {
         if (!std::filesystem::exists(path)) {
@@ -140,6 +155,7 @@ bool ConfigManager::load(std::filesystem::path const& path) {
 }
 
 bool ConfigManager::saveAndPublish(Config config) {
+    std::lock_guard lock(mWriteMutex);
     try {
         std::string text;
         if (std::filesystem::exists(mConfigPath)) {

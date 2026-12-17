@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <fmt/format.h>
 #include <functional>
+#include <shared_mutex>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -19,9 +20,9 @@ public:
 
     void setLanguage(const std::string& lang);
 
-    const std::string& getLanguage() const;
+    std::string getLanguage() const;
 
-    std::string_view get(std::string_view key) const;
+    std::string get(std::string_view key) const;
 
     template <typename... Args>
     std::string get(std::string_view key, Args&&... args) const {
@@ -29,7 +30,7 @@ public:
         try {
             return fmt::format(fmt::runtime(text), std::forward<Args>(args)...);
         } catch (const fmt::format_error&) {
-            return std::string(text);
+            return text;
         }
     }
 
@@ -39,8 +40,6 @@ private:
     I18n(const I18n&)            = delete;
     I18n& operator=(const I18n&) = delete;
 
-    bool loadLanguageFile(const std::filesystem::path& path, const std::string& lang);
-
     struct StringHash {
         using is_transparent = void;
 
@@ -49,13 +48,16 @@ private:
 
     using TranslationMap = std::unordered_map<std::string, std::string, StringHash, std::equal_to<>>;
 
+    bool loadLanguageFile(const std::filesystem::path& path, TranslationMap& translations);
+
+    mutable std::shared_mutex                       mMutex;
     std::string                                     mCurrentLang;
     std::string                                     mDefaultLang;
     std::unordered_map<std::string, TranslationMap> mTranslations;
 };
 
 // 便捷函数
-inline std::string_view tr(std::string_view key) { return I18n::getInstance().get(key); }
+inline std::string tr(std::string_view key) { return I18n::getInstance().get(key); }
 
 template <typename... Args>
 inline std::string tr(std::string_view key, Args&&... args) {

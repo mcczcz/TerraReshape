@@ -257,7 +257,9 @@ void registerCommandsNow() {
                 return;
             }
             auto const config = ConfigManager::getInstance().snapshot();
-            I18n::getInstance().setLanguage(config->language);
+            auto& i18n = I18n::getInstance();
+            i18n.load(Entry::getInstance().getSelf().getLangDir());
+            i18n.setLanguage(config->language);
             output.success(
                 "Reloaded config.jsonc (enabled={}, preset={}; applies to newly generated chunks).",
                 config->enabled,
