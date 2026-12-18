@@ -65,7 +65,7 @@ LandformSample sampleInlandLandforms(
     float sumSquares = 0.0f;
     for (size_t i = 0; i < sample.count; ++i) {
         auto const& cell = sample.cells[i];
-        if (cell.kind != Landform::Vanilla) sumSquares += cell.weight * cell.weight;
+        sumSquares += cell.weight * cell.weight;
     }
     if (sumSquares > 0.0f) {
         float const gain = 1.0f / std::sqrt(sumSquares);
@@ -364,8 +364,10 @@ MacroTerrainEval terrainBeforeRivers(
         out.canyonCut      = canyonCut;
     }
 
+    float const riverKeep = noises && config.overworld.canyonDepth > 0.0f
+        ? riverValleyMask(*noises, worldBlockX, worldBlockZ, vanillaOffset, worldSeed) : 0.0f;
     CoastShape const coast = evaluateCoast(worldBlockX, worldBlockZ, worldSeed, vanillaOffset, config.coast, config.ocean,
-                                           hScale, noises);
+                                           hScale, noises, riverKeep);
     out.coast = coast.weights;
     auto const dominant = std::max_element(coast.weights.begin(), coast.weights.end());
     auto const style = static_cast<size_t>(dominant - coast.weights.begin());
@@ -386,7 +388,7 @@ MacroTerrainEval terrainBeforeRivers(
         }
         out.coastDelta = coastOffset - newOffset;
         float const floor = coast.weights[static_cast<size_t>(CoastStyle::Trench)] > 0.0f ? yToOffset(-40.0f) : -1.05f;
-        newOffset      = std::clamp(coastOffset, std::min(vanillaOffset, floor), 1.28f);
+        newOffset      = std::clamp(coastOffset, std::min(vanillaOffset, floor), yToOffset(315.0f));
         newFactor     *= noise::lerp(1.0f, mountainFactor, coast.rugged);
     }
 
@@ -543,9 +545,11 @@ LandformSurfaceProbe probeLandformSurface(
     float const hScale = std::max(0.25f, config.overworld.continentScale);
     float cliffWeight = 0;
     if (config.enabled && config.overworld.enabled && config.coast.enabled
-        && vanillaOffset > -0.65f && vanillaOffset < -0.35f) {
+        && vanillaOffset > -0.65f && vanillaOffset < -0.22f) {
+        float const riverKeep = noises && config.overworld.canyonDepth > 0.0f
+            ? riverValleyMask(*noises, worldBlockX, worldBlockZ, vanillaOffset, worldSeed) : 0.0f;
         auto const shore = evaluateCoast(worldBlockX, worldBlockZ, worldSeed, vanillaOffset, config.coast, config.ocean,
-                                         hScale, noises);
+                                         hScale, noises, riverKeep);
         cliffWeight = shore.weights[static_cast<size_t>(CoastStyle::Cliffs)];
         probe.cove = shore.cove;
         probe.duneCoast = shore.dunes;
@@ -574,19 +578,19 @@ LandformSurfaceProbe probeLandformSurface(
             continue;
         }
         LandformShape const shape = evaluateLandform(cell, wx, wz, presenceOf(cell), worldSeed, hScale, config.landforms, noises);
-        probe.volcanic = std::max(probe.volcanic, shape.volcanic);
-        probe.crater   = std::max(probe.crater, shape.crater);
-        probe.glacier += shape.glacier;
-        probe.badlands += shape.badlands;
-        probe.moraine += shape.moraine;
         float const gate = masks.inland * (cell.kind == Landform::Hills ? 1.0f : masks.relief);
+        probe.volcanic = std::max(probe.volcanic, gate * shape.volcanic);
+        probe.crater   = std::max(probe.crater, gate * shape.crater);
+        probe.glacier += gate * shape.glacier;
+        probe.badlands += gate * shape.badlands;
+        probe.moraine += gate * shape.moraine;
         probe.deposits.add(shape.deposits, gate);
         probe.bare += gate * shape.bare;
         probe.scrub += gate * shape.scrub;
         probe.talus += gate * shape.talus;
         if (cell.kind == Landform::Folded) {
-            probe.foldRidge += 2.0f * shape.rugged;
-            probe.foldDip += shape.foldDip;
+            probe.foldRidge += 2.0f * gate * shape.rugged;
+            probe.foldDip += gate * shape.foldDip;
         }
     }
     return probe;

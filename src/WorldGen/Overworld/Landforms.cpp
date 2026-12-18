@@ -570,9 +570,9 @@ shapeButte(LandformTraits const& t, double wx, double wz, float presence, Landfo
     float const plain = -0.01f + 0.012f * noise::perlin2D(wx / 110.0, wz / 110.0, salt(t.seed, 0x1A0D82ull));
     shape.offsetDelta = plain * presence;
     shape.featureDelta = presence * cfg.butteHeight * t.amplitude * tower;
-    shape.rugged      = mesa ? 0.8f * 4.0f * side * (1.0f - side) : 0.4f * side;
-    shape.flatten     = 0.35f * (1.0f - side) * presence
-                      + (mesa ? 0.4f * noise::smootherstep(0.85f, 1.0f, side) : 0.0f);
+    shape.rugged      = presence * (mesa ? 0.8f * 4.0f * side * (1.0f - side) : 0.4f * side);
+    shape.flatten     = presence * (0.35f * (1.0f - side)
+                      + (mesa ? 0.4f * noise::smootherstep(0.85f, 1.0f, side) : 0.0f));
     return shape;
 }
 
@@ -1228,7 +1228,7 @@ LandformShape evaluateBaseLandform(
         out.deposits.add(shape.deposits, 1.0f);
         out.offsetDelta += shape.offsetDelta;
         out.landmark += shape.landmark;
-        if (kind == Landform::Karst) out.featureDelta += shape.featureDelta;
+        if (kind == Landform::Karst || kind == Landform::Butte) out.featureDelta += shape.featureDelta;
         else out.featureDelta = std::max(out.featureDelta, shape.featureDelta);
         out.rugged      += shape.rugged;
         out.flatten     += shape.flatten;

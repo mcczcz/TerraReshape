@@ -960,11 +960,14 @@ private:
             } else if (cluster > 0.24f && p.dripstone) {
                 int const step = floor ? 1 : -1;
                 int const length = 1 + static_cast<int>((cluster - 0.24f) * 13);
+                int placed = 0;
                 for (int i = 1; i <= length; ++i) {
                     int const tip = y + step * i;
                     if (tip <= mVolume.bottom || tip >= mVolume.end || !blockAt(x, tip, z).isAir()) break;
                     set(x, tip, z, *p.dripstone);
+                    ++placed;
                 }
+                y += placed;
             } else if (!floor && roll % 41 == 0 && p.berryVine) {
                 set(x, airY, z, *p.berryVine);
             } else if (floor && roll % 29 == 0 && p.lichen) {
@@ -2263,8 +2266,11 @@ LL_TYPE_INSTANCE_HOOK(TerrainSurfaceHook, ll::memory::HookPriority::Normal, Over
         auto binding = core::WorldContext::getInstance().find(this);
         TerrainVolume volume(target.mBlockVolume);
         if (binding && volume.isChunk()) {
-            bool const paintRiverBars = cfg->overworld.enabled && cfg->overworld.canyonDepth > 0 && !chunkPosNeedsBlending(cp);
-            SurfacePainter(chunk, volume, *binding, cfg, paintRiverBars).run();
+            bool const blending = chunkPosNeedsBlending(cp);
+            if (!blending) {
+                bool const paintRiverBars = cfg->overworld.enabled && cfg->overworld.canyonDepth > 0;
+                SurfacePainter(chunk, volume, *binding, cfg, paintRiverBars).run();
+            }
         }
     }
     origin(biome, chunk, target, random, cp);
@@ -2289,9 +2295,11 @@ LL_TYPE_INSTANCE_HOOK(
         uint64_t const seed = binding ? binding->seed : ctx.latestSeed(core::DimensionKind::Overworld);
         auto const* noises = binding ? binding->noises : nullptr;
         auto const& cp = chunk.mPosition.get();
-        auto const breach = noises && !chunkPosNeedsBlending(cp)
-            ? BreachSite::sample(config, cp.x * 16, cp.z * 16, seed, *noises) : std::nullopt;
-        ChunkDecorator{chunk, region, seed, noises, config}.run(breach);
+        if (!chunkPosNeedsBlending(cp)) {
+            auto const breach = noises
+                ? BreachSite::sample(config, cp.x * 16, cp.z * 16, seed, *noises) : std::nullopt;
+            ChunkDecorator{chunk, region, seed, noises, config}.run(breach);
+        }
     }
     if (config->enabled && config->overworld.enabled && config->overworld.villages) {
         if (auto binding = core::WorldContext::getInstance().find(this))
