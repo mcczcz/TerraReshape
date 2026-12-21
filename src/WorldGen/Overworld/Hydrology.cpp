@@ -1,7 +1,7 @@
 #include "WorldGen/Overworld/Hydrology.h"
 
 #include "Core/Noise/Noise.h"
-#include "WorldGen/Overworld/FeatureOutline.h"
+#include "WorldGen/Overworld/MacroTerrain.h"
 #include <array>
 
 namespace terra_reshape::worldgen {
@@ -38,43 +38,132 @@ float riverValleyMask(OverworldNoises3d const& noises, int x, int z, float offse
     return band * noise::smootherstep(0.003f, 0.035f, relief);
 }
 
-LakeColumn lakeAt(int x, int z, uint64_t seed, int chance, OverworldNoises3d const* noises) noexcept {
-    if (!noises || chance <= 0) return {};
-    constexpr int spacing = 384;
-    int const gx = static_cast<int>(std::floor(static_cast<double>(x) / spacing));
-    int const gz = static_cast<int>(std::floor(static_cast<double>(z) / spacing));
-    uint32_t const h = noise::cellHash2D(gx, gz, noise::deriveSeed(seed, 0x1A4E01u));
-    if (static_cast<int>(h % 100) >= chance) return {};
-    // 外堤也位于所属网格内，相邻湖泊的水位互不影响。
-    auto const draw = [h](uint32_t s) { return noise::hashToUnit(noise::rehash(h, s)); };
-    int const cx = gx * spacing + 128 + static_cast<int>(128 * draw(1));
-    int const cz = gz * spacing + 128 + static_cast<int>(128 * draw(2));
-    float const rx = 48.0f + 40.0f * draw(3), rz = 35.0f + 36.0f * draw(4);
-    constexpr float shoreRoughness = 0.42f;
-    constexpr float outerBank = 1.40f;
-    int const localX = cx - gx * spacing, localZ = cz - gz * spacing;
-    int const margin = std::min({localX, spacing - localX, localZ, spacing - localZ});
-    float const fit = std::min(1.0f, margin / (outerBank * (1.0f + shoreRoughness) * std::max(rx, rz)));
-    float const d = outlineDistance(x - cx, z - cz, rx * fit, rz * fit, h, shoreRoughness, outerBank);
-    if (d >= outerBank) return {};
-    // 选址和水位都取湖心原版高度，不会在跨区块时随查询列变化。
-    // 同一生成线程通常连续采样同一湖泊，湖心只需查询一次原版气候噪声。
-    struct CachedLevel {
-        OverworldNoises3d const* noises = nullptr;
-        uint64_t seed = 0;
-        int x = 0, z = 0, level = 0;
-    };
-    thread_local CachedLevel cached;
-    if (cached.noises != noises || cached.seed != seed || cached.x != cx || cached.z != cz) {
-        int const height = static_cast<int>(std::floor(128.0f * (1.0f + vanillaOffsetAt(*noises, cx, cz))));
-        cached = {noises, seed, cx, cz, height - 2};
+namespace {
+constexpr int lakeGrid = 384;
+constexpr float outerBank = 1.42f;
+
+struct LakePlan {
+    int x{}, z{}, level{};
+    LakeKind kind{};
+    double dx{}, dz{};
+    float length{}, width{}, depth{}, rough{};
+    bool linked{};
+    uint32_t key{};
+};
+
+LakePlan planLake(std::shared_ptr<Config const> const& cfg, OverworldNoises3d const& noises,
+                  int gx, int gz, uint64_t seed, uint32_t h) noexcept {
+    auto unit = [h](uint32_t salt) { return noise::hashToUnit(noise::rehash(h, salt)); };
+    int const cx = gx * lakeGrid + 192, cz = gz * lakeGrid + 192;
+    // 仅在抽中的网格探测谷底。河道投影落在网格中央时优先选用，避免跨网格争用。
+    bool const rivers = cfg->overworld.canyonDepth > 0;
+    auto const anchor = rivers ? riverAnchorAt(cfg, noises, cx, cz, seed, 104) : RiverAnchor{};
+    bool const linked = anchor.level >= 66 && anchor.level <= 264 && anchor.slope < 0.24f;
+    int x = linked ? anchor.x : cx, z = linked ? anchor.z : cz;
+    auto terrain = drainageTerrain(*cfg, noises, x, z, seed);
+    auto height = [](MacroTerrainEval const& t) { return 128.0f * (1 + t.reshapedOffset); };
+    if (!linked) {
+        auto score = [&](MacroTerrainEval const& t) {
+            return height(t) - 90 * t.biome.crater - 16 * t.biome.sinkholeFloor - 12 * t.sculpt.faultFloor;
+        };
+        for (int i = 0; i < 8; ++i) {
+            double const a = (i + unit(1)) * 0.7853981634;
+            int const px = cx + int(64 * std::cos(a)), pz = cz + int(64 * std::sin(a));
+            auto t = drainageTerrain(*cfg, noises, px, pz, seed);
+            if (height(t) >= 62 && score(t) < score(terrain)) {
+                terrain = t;
+                x = px;
+                z = pz;
+            }
+        }
     }
-    int const level = cached.level;
-    if (level < 71 || level > 220) return {};
-    float const depth = 8.0f + 12.0f * draw(5);
-    float const bed = level - depth + (depth + 3.0f) * noise::smootherstep(0.45f, 1.0f, d);
-    return {level, bed, 1.0f - noise::smootherstep(1.12f, outerBank, d), d < 1.0f,
-            d <= 1.0f || std::hypot(float(x - cx), float(z - cz)) * (1.0f - 1.0f / d) <= 12.0f};
+    auto const& b = terrain.biome;
+    float const ground = height(terrain);
+    if (ground < 60 || ground > 268 || terrain.vanillaOffset < -0.55f) return {};
+    auto const climate = sampleProvinceClimate(noises, seed, x, z);
+    // 八个方向测量鞍部和横坡。长轴沿谷底，连通湖沿河流切线。
+    float low = ground + 500, high = -500, best = 1e6f;
+    double angle = 0;
+    for (int i = 0; i < 4; ++i) {
+        double const a = (i + unit(2)) * 0.7853981634;
+        int const ox = int(42 * std::cos(a)), oz = int(42 * std::sin(a));
+        float const l = drainageSurfaceY(*cfg, noises, x - ox, z - oz, seed);
+        float const r = drainageSurfaceY(*cfg, noises, x + ox, z + oz, seed);
+        low = std::min({low, l, r});
+        high = std::max({high, l, r});
+        float const relief = std::abs(l - ground) + std::abs(r - ground);
+        if (relief < best) { best = relief; angle = a; }
+    }
+    if (low < ground - (linked ? 22 : 10) || best > 56) return {};
+    int const level = linked ? anchor.level : int(std::floor(std::clamp(low - 1, ground - 3, ground + 4)));
+    if (level < 65 || level > 264 || std::abs(ground - level) > 14) return {};
+    LakePlan p{x, z, level, LakeKind::Basin, linked ? anchor.dx : std::cos(angle),
+               linked ? anchor.dz : std::sin(angle), 74, 54, 8, 0.32f, linked, h};
+    if (b.crater > 0.16f && !linked && unit(7) < 0.55f) {
+        // 仅部分封闭火口作为休眠火山，其余仍交给原有熔岩装饰。
+        p.kind = LakeKind::Crater;
+        p.length = 21 + 24 * b.crater; p.width = p.length * 0.88f; p.depth = 16; p.rough = 0.12f;
+    } else if (b.volcanic > 0.46f || b.crater > 0.12f) {
+        return {};
+    } else if (b.province == Landform::Rift) {
+        p.kind = LakeKind::Rift;
+        p.length = 99; p.width = 23; p.depth = 22; p.rough = 0.18f;
+    } else if (b.karst > 0.32f || b.sinkholeFloor > 0.1f) {
+        p.kind = LakeKind::Karst;
+        p.length = 28; p.width = 21; p.depth = 19; p.rough = 0.34f;
+    } else if (b.glacier > 0.12f || b.subform == Subform::GlacialValley ||
+               (b.mountain > 0.32f && (ground > 140 || climate.cold > 0.5f))) {
+        p.kind = LakeKind::Cirque;
+        p.length = 53; p.width = 38; p.depth = 15; p.rough = 0.24f;
+    } else if (!linked && (b.playa > 0.1f || climate.hotDry > 0.4f) && climate.wet < 0.25f) {
+        p.kind = LakeKind::Salt;
+        p.depth = 3; p.rough = 0.38f;
+    } else if (linked && (high - low > 10 || anchor.slope > 0.025f)) {
+        p.kind = LakeKind::Dammed;
+        p.length = 84; p.width = 32; p.depth = 13;
+    } else if (!linked && low < ground - 5 && b.basin < 0.2f) {
+        return {};
+    }
+    // 湖岸、外堤和溢流段均落在本格中。孤立湖避开河流，不能堵住经过的干流。
+    float const margin = float(192 - std::max(std::abs(x - cx), std::abs(z - cz)));
+    float const scale = std::min(0.78f + 0.38f * unit(3), (margin - 3) / (outerBank * (1 + p.rough) * p.length));
+    p.length *= scale;
+    p.width *= scale;
+    p.depth *= 0.74f + 0.26f * unit(4);
+    if (rivers && !linked && riverAnchorAt(cfg, noises, x, z, seed, int(p.length * 1.7f + 30)).level) return {};
+    return p;
+}
+} // namespace
+
+LakeColumn lakeAt(std::shared_ptr<Config const> const& config, OverworldNoises3d const& noises,
+                  int x, int z, uint64_t seed) noexcept {
+    if (!config->decoration.enabled || config->decoration.tarnChance <= 0) return {};
+    int const gx = int(std::floor(double(x) / lakeGrid)), gz = int(std::floor(double(z) / lakeGrid));
+    auto const h = noise::cellHash2D(gx, gz, noise::deriveSeed(seed, 0x1A4E01u));
+    if (int(h % 100) >= config->decoration.tarnChance) return {};
+    struct Slot {
+        std::shared_ptr<Config const> config;
+        OverworldNoises3d const* noises{};
+        uint64_t seed{};
+        int x{}, z{};
+        LakePlan plan{};
+    };
+    thread_local std::array<Slot, 16> cache;
+    auto& slot = cache[(gx & 3) * 4 + (gz & 3)];
+    if (slot.config != config || slot.noises != &noises || slot.seed != seed || slot.x != gx || slot.z != gz)
+        slot = {config, &noises, seed, gx, gz, planLake(config, noises, gx, gz, seed, h)};
+    auto const& p = slot.plan;
+    if (!p.level) return {};
+    double const u = ((x - p.x) * p.dx + (z - p.z) * p.dz) / p.length;
+    double const v = ((z - p.z) * p.dx - (x - p.x) * p.dz) / p.width;
+    float const radius = float(std::hypot(u, v));
+    if (radius >= outerBank * (1 + p.rough)) return {};
+    float const d = radius / (1 + p.rough * noise::fbm2D(u * 1.6, v * 1.6, p.key, 2, 2, 0.4f));
+    if (d >= outerBank) return {};
+    float const shelf = p.kind == LakeKind::Salt ? 0.20f : p.kind == LakeKind::Rift ? 0.61f : 0.40f;
+    float const bed = p.level - p.depth + (p.depth + 2) * noise::smootherstep(shelf, 1, d);
+    return {p.level, bed, 1 - noise::smootherstep(1.04f, outerBank, d), d < 1, d < 1.13f,
+            p.kind, p.linked, d};
 }
 
 } // namespace terra_reshape::worldgen

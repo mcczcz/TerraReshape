@@ -136,7 +136,17 @@ Kind classifySurface(Column const& c, Config const& cfg) {
     float const rock = static_cast<float>(cfg.decoration.rockLineY);
     float const snow = static_cast<float>(cfg.decoration.snowLineY);
     bool const gentle = c.slope < 0.6f;
-    if (province == Landform::Alpine && t.lakeShore) return Kind::CirqueTarn;
+    if (t.lakeShore) {
+        switch (t.lakeKind) {
+        case LakeKind::Cirque: return Kind::CirqueTarn;
+        case LakeKind::Rift: return Kind::RiftLake;
+        case LakeKind::Crater: return Kind::Caldera;
+        case LakeKind::Salt: return Kind::SaltFlat;
+        case LakeKind::Dammed: case LakeKind::Karst: case LakeKind::Basin:
+            return Kind::MoraineLakes;
+        default: break;
+        }
+    }
     if (province == Landform::Rift && (t.waterY > 0 || altitude < 63)) return Kind::RiftLake;
     if (t.oxbow > 0.15f) return Kind::OxbowWetland;
     if (t.lagoon > 0.2f) return Kind::SaltMarsh;

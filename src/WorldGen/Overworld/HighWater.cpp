@@ -33,7 +33,7 @@ void fillHighWater(TerrainVolume const& volume, ChunkPos const& cp, std::vector<
         for (int z = -1; z <= 16; ++z) {
             int const wx = cp.x * 16 + x, wz = cp.z * 16 + z;
             auto& c = col(x, z);
-            c.lake = lakeAt(wx, wz, binding.seed, cfg->decoration.tarnChance, binding.noises);
+            c.lake = lakeAt(cfg, *binding.noises, wx, wz, binding.seed);
             if (!c.lake.level && cfg->overworld.canyonDepth > 0)
                 c.river = riverStageAt(cfg, *binding.noises, wx, wz, binding.seed);
         }
@@ -50,6 +50,17 @@ void fillHighWater(TerrainVolume const& volume, ChunkPos const& cp, std::vector<
             int const level = lake.level ? lake.level : std::min(river.level, oldTop - 1);
             if (!lake.level && level <= 63) continue;
             int top = oldTop;
+            bool lakeOutlet = false;
+            if (lake.level && lake.interior && lake.distance > 0.72f) {
+                for (auto [dx, dz] : {std::pair{-1, 0}, std::pair{1, 0}, std::pair{0, -1}, std::pair{0, 1}}) {
+                    auto const outside = lakeAt(cfg, *binding.noises, cp.x * 16 + x + dx, cp.z * 16 + z + dz, binding.seed);
+                    if (!outside.level && drainageSurfaceY(*cfg, *binding.noises, cp.x * 16 + x + dx,
+                                                           cp.z * 16 + z + dz, binding.seed) < lake.level - 1) {
+                        lakeOutlet = true;
+                        break;
+                    }
+                }
+            }
             if (pool && level < volume.end && level > volume.bottom + 1) {
                 int const bed = std::max(volume.bottom, lake.level ? static_cast<int>(std::floor(lake.bedY))
                                                                    : level - river.depth);
@@ -58,14 +69,19 @@ void fillHighWater(TerrainVolume const& volume, ChunkPos const& cp, std::vector<
                 for (int y = seal; y <= bed; ++y) volume.at(x, y, z) = stone;
                 for (int y = bed + 1; y <= level; ++y) volume.at(x, y, z) = water;
                 for (int y = level + 1; y <= oldTop; ++y) volume.at(x, y, z) = air;
+                if (lakeOutlet && flowing) {
+                    volume.at(x, level, z) = flowing;
+                    if (tick) tick({cp.x * 16 + x, level, cp.z * 16 + z}, *volume.at(x, level, z), 1);
+                }
                 if (!lake.level && flowing && tick) {
                     bool lip = false;
                     for (auto [dx, dz] : {std::pair{-1, 0}, {1, 0}, {0, -1}, {0, 1}}) {
                         int const downstream = col(x + dx, z + dz).river.level;
                         lip |= downstream > 0 && downstream < level;
                     }
-                    if (lip) volume.at(x, level, z) = flowing;
-                    if (lip || level < river.level)
+                    bool const rapid = river.rapids > 0.35f;
+                    if (lip || rapid) volume.at(x, level, z) = flowing;
+                    if (lip || rapid || level < river.level)
                         tick({cp.x * 16 + x, level, cp.z * 16 + z}, *volume.at(x, level, z), 1);
                 }
                 top = level;

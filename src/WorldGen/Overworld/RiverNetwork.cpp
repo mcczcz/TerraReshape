@@ -347,6 +347,8 @@ RiverColumn sampleNetwork(std::shared_ptr<Config const> const& config, Overworld
             int const step = static_cast<int>(std::floor(along / length * pools + 0.5));
             stage->level = std::max(63, head - static_cast<int>(std::lround(double(drop) * step / pools)));
             stage->depth = 1 + static_cast<int>((1.0f - r / 0.72f) * gate * (1.0f + 0.65f * std::sqrt(flow)));
+            stage->rapids = std::max(stage->rapids,
+                noise::smoothstep(0.05f, 0.22f, steep) * noise::smoothstep(1.0f, 5.0f, static_cast<float>(drop)));
             nearest = r;
             continue;
         }
@@ -356,6 +358,7 @@ RiverColumn sampleNetwork(std::shared_ptr<Config const> const& config, Overworld
         float const center = gate * (1.0f - noise::smootherstep(0.22f, 0.72f, r));
         result.oxbow = std::max(result.oxbow, oldChannel);
         result.terrace = std::max(result.terrace, bench);
+        result.channel = std::max(result.channel, channel);
         result.center = std::max(result.center, center);
         float const valley = noise::clamp01(1.0f - r / 1.65f);
         float const influence = noise::lerp(banks, valley, steep);
@@ -412,6 +415,29 @@ RiverStage riverStageAt(std::shared_ptr<Config const> const& config, OverworldNo
     RiverStage stage;
     sampleNetwork(config, noises, x, z, seed, 0.0f, 1.0f, &stage);
     return stage;
+}
+
+RiverAnchor riverAnchorAt(std::shared_ptr<Config const> const& config, OverworldNoises3d const& noises,
+                          int x, int z, uint64_t seed, int range) noexcept {
+    RiverAnchor best{};
+    int const step = std::max(8, range / 4);
+    for (int ox = -range; ox <= range; ox += step) {
+        for (int oz = -range; oz <= range; oz += step) {
+            auto const stage = riverStageAt(config, noises, x + ox, z + oz, seed);
+            if (stage.level <= 0) continue;
+            float const hL = drainageSurfaceY(*config, noises, x + ox - 12, z + oz, seed);
+            float const hR = drainageSurfaceY(*config, noises, x + ox + 12, z + oz, seed);
+            float const hD = drainageSurfaceY(*config, noises, x + ox, z + oz - 12, seed);
+            float const hU = drainageSurfaceY(*config, noises, x + ox, z + oz + 12, seed);
+            float const gx = (hR - hL) / 24.0f, gz = (hU - hD) / 24.0f;
+            float const slope = std::hypot(gx, gz);
+            if (!best.level || slope < best.slope) {
+                float const length = std::max(0.001f, slope);
+                best = {x + ox, z + oz, stage.level, -gx / length, -gz / length, slope};
+            }
+        }
+    }
+    return best;
 }
 
 } // namespace terra_reshape::worldgen

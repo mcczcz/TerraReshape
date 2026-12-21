@@ -2,6 +2,7 @@
 
 #include "WorldGen/Overworld/Coastline.h"
 #include "WorldGen/Overworld/Landforms.h"
+#include "WorldGen/Overworld/Hydrology.h"
 #include <cstdint>
 #include <memory>
 #include <string_view>
@@ -29,6 +30,7 @@ struct BiomeTerrain {
     float coastFeature{}, lagoon{}, foldRidge{}, foldDip{}, moraine{}, sinkholeFloor{}, tepuiTop{};
     float oxbow{}, terrace{};
     bool lakeShore{};
+    LakeKind lakeKind{};
     float offset{}, factor{}, uplift{}, mountain{}, plateau{}, karst{}, basin{}, fjord{}, fjordCut{};
     float volcanic{}, crater{}, glacier{}, badlands{}, gully{}, river{}, waterY{}, playa{};
 };
@@ -92,6 +94,9 @@ struct LandformSurfaceProbe {
     Config const& config, int worldBlockX, int worldBlockZ, uint64_t worldSeed, float vanillaOffset,
     OverworldNoises3d const* noises = nullptr
 ) noexcept;
+
+// 只读重塑地表，湖盆选址和河网选线都不再进入水系计算。
+MacroTerrainEval drainageTerrain(Config const& config, OverworldNoises3d const& noises, int x, int z, uint64_t seed) noexcept;
 
 struct MacroTerrainTelemetry {
     uint64_t sampleCount       = 0;

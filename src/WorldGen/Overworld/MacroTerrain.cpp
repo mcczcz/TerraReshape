@@ -407,34 +407,8 @@ MacroTerrainEval terrainBeforeRivers(
         }
     }
 
-    float sculptKeep = 1.0f;
-    if (config.decoration.enabled) {
-        LakeColumn const lake = lakeAt(worldBlockX, worldBlockZ, worldSeed, config.decoration.tarnChance, noises);
-        if (lake.level) {
-            out.biome.lakeShore = lake.nearShore;
-            if (lake.interior) out.biome.waterY = static_cast<float>(lake.level);
-            out.gates.lakeKeep = 1 - lake.bank;
-            sculptKeep *= out.gates.lakeKeep;
-            float const target = lake.interior ? yToOffset(lake.bedY) : std::max(newOffset, yToOffset(lake.level + 3.0f));
-            newOffset = noise::lerp(newOffset, target, lake.bank);
-            newFactor = noise::lerp(newFactor, std::max(newFactor, 640.0f), lake.bank);
-            newJag *= 1.0f - lake.bank;
-        }
-    }
     out.reshapedOffset = newOffset;
-    if (gullyCoverage) *gullyCoverage = noise::clamp01(*gullyCoverage) * sculptKeep;
-    out.sculpt.shattered *= sculptKeep;
-    out.sculpt.spires *= sculptKeep;
-    out.sculpt.cuestaArch *= sculptKeep;
-    out.sculpt.seaArch *= sculptKeep;
-    out.sculpt.karstRise *= sculptKeep;
-    out.sculpt.strataWall *= sculptKeep;
-    out.sculpt.surfErosion *= sculptKeep;
-    out.sculpt.gorgeWall *= sculptKeep;
-    out.sculpt.warpWall *= sculptKeep;
-    out.sculpt.plain *= sculptKeep;
-    out.sculpt.faultFloor *= sculptKeep;
-    out.sculpt.sinkholeFloor *= sculptKeep;
+    if (gullyCoverage) *gullyCoverage = noise::clamp01(*gullyCoverage);
     out.reshapedFactor = newFactor;
     out.reshapedJag    = newJag;
     return out;
@@ -489,9 +463,13 @@ float gullyHeight(int x, int z, float sx, float sz, uint64_t seed) noexcept {
 
 } // namespace
 
-float drainageSurfaceY(Config const& config, OverworldNoises3d const& noises, int x, int z, uint64_t seed) noexcept {
+MacroTerrainEval drainageTerrain(Config const& config, OverworldNoises3d const& noises, int x, int z, uint64_t seed) noexcept {
     float const offset = vanillaOffsetAt(noises, x, z);
-    return offsetToY(terrainBeforeRivers(config, x, z, seed, offset, 0.0f, 0.0f, &noises).reshapedOffset);
+    return terrainBeforeRivers(config, x, z, seed, offset, 0.0f, 0.0f, &noises);
+}
+
+float drainageSurfaceY(Config const& config, OverworldNoises3d const& noises, int x, int z, uint64_t seed) noexcept {
+    return offsetToY(drainageTerrain(config, noises, x, z, seed).reshapedOffset);
 }
 
 MacroTerrainEval evaluateOverworldMacro(
@@ -511,29 +489,45 @@ MacroTerrainEval evaluateOverworldMacro(
         float const sz = (height(0, 2) - height(0, -2)) / 16.0f;
         surfaceY += coverage * gullyHeight(x, z, sx, sz, noise::deriveSeed(seed, 0xA45u));
     }
-    if (surfaceY != baseY) out.reshapedOffset = yToOffset(surfaceY);
-    if (coastGate <= 0.0f) return out;
-    auto const river = carveRiverNetwork(config, *noises, x, z, seed, surfaceY, coastGate);
-    if (river.influence > 0.0f) {
+    RiverColumn river{surfaceY, 0};
+    if (coastGate > 0) {
+        river = carveRiverNetwork(config, *noises, x, z, seed, surfaceY, coastGate);
+        surfaceY = river.surfaceY;
         out.gates.riverKeep = 1 - river.center;
         out.biome.river = river.influence;
         out.biome.oxbow = river.oxbow;
         out.biome.terrace = river.terrace;
-        out.reshapedOffset = yToOffset(river.surfaceY);
-        out.reshapedJag *= out.gates.riverKeep;
-        out.reshapedFactor = noise::lerp(out.reshapedFactor, std::max(out.reshapedFactor, 640.0f), river.center);
-        out.sculpt.shattered *= out.gates.riverKeep;
-        out.sculpt.spires *= out.gates.riverKeep;
-        out.sculpt.cuestaArch *= out.gates.riverKeep;
-        out.sculpt.seaArch *= out.gates.riverKeep;
-        out.sculpt.karstRise *= out.gates.riverKeep;
-        out.sculpt.strataWall *= out.gates.riverKeep;
-        out.sculpt.surfErosion *= out.gates.riverKeep;
-        out.sculpt.gorgeWall *= out.gates.riverKeep;
-        out.sculpt.warpWall *= out.gates.riverKeep;
-        out.sculpt.plain *= out.gates.riverKeep;
-        out.sculpt.faultFloor *= out.gates.riverKeep;
-        out.sculpt.sinkholeFloor *= out.gates.riverKeep;
+        out.biome.river = std::max(out.biome.river, river.channel);
+    }
+    // 河床和湖盆共用河口。只收紧两侧堤岸，给入湖支流和溢流口留出缺口。
+    auto const lake = lakeAt(config, *noises, x, z, seed);
+    if (lake.level) {
+        out.biome.lakeShore = lake.nearShore;
+        if (lake.nearShore) out.biome.lakeKind = lake.kind;
+        if (lake.wet()) out.biome.waterY = static_cast<float>(lake.level);
+        float const shore = lake.interior ? lake.bedY : std::max(surfaceY, lake.level + 2.0f);
+        float const passage = lake.connected ? river.channel * noise::smoothstep(0.68f, 0.94f, lake.distance) : 0;
+        float const target = noise::lerp(shore, std::min(shore, surfaceY), passage);
+        surfaceY = noise::lerp(surfaceY, target, lake.bank);
+        out.gates.lakeKeep = 1 - lake.bank;
+    }
+    if (surfaceY != baseY) out.reshapedOffset = yToOffset(surfaceY);
+    float const keep = out.gates.riverKeep * out.gates.lakeKeep;
+    if (keep < 1) {
+        out.reshapedJag *= keep;
+        out.reshapedFactor = noise::lerp(std::max(out.reshapedFactor, 640.0f), out.reshapedFactor, keep);
+        out.sculpt.shattered *= keep;
+        out.sculpt.spires *= keep;
+        out.sculpt.cuestaArch *= keep;
+        out.sculpt.seaArch *= keep;
+        out.sculpt.karstRise *= keep;
+        out.sculpt.strataWall *= keep;
+        out.sculpt.surfErosion *= keep;
+        out.sculpt.gorgeWall *= keep;
+        out.sculpt.warpWall *= keep;
+        out.sculpt.plain *= keep;
+        out.sculpt.faultFloor *= keep;
+        out.sculpt.sinkholeFloor *= keep;
     }
     return out;
 }
