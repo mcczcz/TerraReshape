@@ -97,7 +97,7 @@ MountainBelt mountainBelt(double x, double z, uint64_t seed) noexcept {
     float const cuesta = noise::smoothstep(-0.18f, 0.18f, lithology);
     float fan = 0;
     if (foot > front) {
-        float const run = noise::smoothstep(490, 920, distance);
+        float const run = noise::smoothstep(815, 1440, distance);
         double const mouths = v / 350.0 + 1.35 * noise::perlin2D(u / 640, v / 480, salt(seed, 0x6E14));
         float const cross = static_cast<float>(std::abs(mouths - std::round(mouths)));
         fan = (1 - noise::smoothstep(0.04f, 0.09f + 0.34f * run, cross)) * (1 - 0.55f * run);
@@ -466,6 +466,12 @@ shapeVolcano(LandformTraits const& t, double wx, double wz, float presence, Land
             float const radius = shield ? R * 1.54f : R;
             float const flank = outlineDistance(dx, dz, radius * 1.15, radius * 0.89, h, 0.38f, 1.30f);
             if (flank >= 1.30f) continue;
+            // 外坡沉积沿火山本身的轮廓扩散，流道与火口在下方单独扣除。
+            float const fringe = 1 - noise::smootherstep(2.12f, 2.45f, reach);
+            float const ash = noise::smoothstep(0.48f, 0.78f, flank) * (1 - noise::smoothstep(0.88f, 1.12f, flank));
+            float const soil = noise::smoothstep(0.86f, 1.08f, flank) * (1 - noise::smoothstep(1.16f, 1.30f, flank));
+            shape.deposits.ash = std::max(shape.deposits.ash, ash * fringe);
+            shape.deposits.volcanicSoil = std::max(shape.deposits.volcanicSoil, soil * fringe);
             bool const  caldera = !shield && unit(h, 5u) < 0.3f;
             float const c       = caldera ? 0.30f + 0.10f * unit(h, 6u) : 0.10f + 0.08f * unit(h, 6u);
             float d = flank;
@@ -510,7 +516,6 @@ shapeVolcano(LandformTraits const& t, double wx, double wz, float presence, Land
                 columns = noise::smoothstep(0.025f, 0.22f, rock.edge());
             }
             float const outer = 1 - noise::smoothstep(1.04f, 1.30f, flank);
-            float const fringe = 1 - noise::smootherstep(2.12f, 2.45f, reach);
             float const value = ((shield ? 0.49f * hgt + 0.055f * bench + 0.065f * fissure * std::max(0.0f, 1 - d) : hgt)
                                  + satellites * outer + flow * (0.035f + 0.048f * terraces + 0.024f * columns))
                               * (0.50f + 0.85f * unit(h, 3u)) * fringe;
@@ -530,6 +535,9 @@ shapeVolcano(LandformTraits const& t, double wx, double wz, float presence, Land
     shape.flatten     = 0.3f * (1.0f - volc) * presence;
     shape.volcanic    = presence * volc;
     shape.crater      = presence * crater;
+    float const shoulder = presence * (1 - shape.deposits.lavaFlow) * (1 - noise::smoothstep(0.16f, 0.38f, cone));
+    shape.deposits.ash *= shoulder;
+    shape.deposits.volcanicSoil *= shoulder * (1 - volc);
     shape.deposits.lavaFlow *= presence;
     return shape;
 }
@@ -690,13 +698,14 @@ void expandNativePlains(LandformSample& sample, int x, int z, OverworldNoises3d 
         float const part = extent * cell.weight;
         sample.plainWeight += part;
         if (cell.kind == Landform::Vanilla) continue;
-        plain = cell;
+        cell.plainTransfer = part;
         cell.weight -= part;
         weights[static_cast<size_t>(cell.kind)] -= part;
         transferred += part;
     }
     if (transferred > 0) {
         plain.kind = Landform::Vanilla;
+        plain.plainTransfer = transferred;
         plain.weight = transferred;
         sample.cells[sample.count++] = plain;
         weights[static_cast<size_t>(Landform::Vanilla)] += transferred;
@@ -832,6 +841,10 @@ LandformSample sampleLandforms(
     if (noises && cfg.vanillaWeight > 0 && total > pick[static_cast<size_t>(Landform::Vanilla)]) {
         expandNativePlains(out, worldBlockX, worldBlockZ, *noises, worldSeed);
     }
+    if (out.foothillFan > 0 && noises) {
+        if (!localClimate) localClimate = sampleProvinceClimate(*noises, worldSeed, worldBlockX, worldBlockZ);
+        out.foothillMoraine = out.foothillFan * localClimate->cold;
+    }
     return out;
 }
 
@@ -913,9 +926,10 @@ namespace {
     double const u = local.u / t.scale, v = local.v / t.scale;
     // 谷头位于子区中心，向负 v 收成半圆冰斗，向正 v 延伸为宽底 U 谷。
     double const bend = noise::fbm2D(u / 440.0, v / 620.0, salt(t.seed, 0xD103u), 3);
-    float const cross = static_cast<float>(std::abs(u / 100.0 + 0.85 * bend));
+    float const width = 100.0f + 62.0f * noise::smoothstep(0, 185, static_cast<float>(v));
+    float const cross = static_cast<float>(std::abs((u + 85.0 * bend) / width));
     float const d = static_cast<float>(std::hypot(cross, std::min(0.0, v) / 112.0));
-    float const valley = 1.0f - noise::smootherstep(0.25f, 1.05f, d);
+    float const valley = 1.0f - noise::smootherstep(0.38f, 1.05f, d);
     float const descent = noise::smoothstep(0.0f, 300.0f, static_cast<float>(v));
     float const amp = cfg.alpineHeight * t.amplitude;
     float const floor = std::min(shape.offsetDelta * 0.68f, amp * (0.44f - 0.20f * descent));
@@ -1276,9 +1290,38 @@ LandformShape evaluateLandform(
     double const scale = std::max(256.0 * traits.scale, 192.0 / horizontalScale);
     double const x = wx / scale, z = wz / scale;
     float const rough = std::min(shape.rugged, presence);
-    float const relief = 1.0f - noise::clamp01(shape.flatten / presence);
     float const broad = noise::perlin2D(x, z, salt(traits.seed, 0xA41u));
     float const mid = noise::perlin2D(x * 4.0, z * 4.0, salt(traits.seed, 0xA42u));
+    // 取连续面内部，保留崖缘、盆缘、冰碛垄、孤峰和裂谷支断层。
+    float const flat = noise::clamp01(shape.flatten / presence);
+    float const gentle = 1 - noise::smoothstep(0.12f, 0.42f, rough / presence);
+    switch (cell.kind) {
+    case Landform::Hills: {
+        float const wet = traits.climate ? traits.climate->wet : 0.5f;
+        shape.levelGround = noise::smootherstep(0.07f, 0.40f, -broad + 0.15f * wet)
+                          * (1 - noise::smoothstep(0, 0.05f, shape.featureDelta / presence))
+                          * (1 - noise::clamp01(shape.moraine / presence));
+        break;
+    }
+    case Landform::Plateau:
+        shape.levelGround = noise::smootherstep(0.76f, 0.99f, shape.landmark / presence)
+                          * (1 - noise::clamp01((shape.badlands + shape.canyon) / presence));
+        break;
+    case Landform::Alpine:
+        shape.levelGround = noise::smoothstep(0.42f, 0.94f, flat)
+                          * (1 - noise::clamp01((shape.glacier + shape.moraine) / presence));
+        break;
+    case Landform::Basin:
+        shape.levelGround = cell.onBelt ? 1.0f : noise::smoothstep(0.16f, 0.48f, flat);
+        break;
+    case Landform::Karst:
+        shape.levelGround = noise::smoothstep(0.04f, 0.34f, flat) * (1 - noise::clamp01(shape.sinkholeFloor / presence));
+        break;
+    case Landform::Rift: shape.levelGround = flat; break;
+    default: break;
+    }
+    shape.levelGround *= gentle * std::min(1.0f, presence / cell.weight);
+    float const relief = (1 - flat) * (1 - shape.levelGround);
     float const detail = presence * cell.detailGain * (2.5f * broad + 1.5f * mid);
     shape.offsetDelta += detail * relief * traits.amplitude / 128.0f;
 
@@ -1294,17 +1337,22 @@ LandformShape transitionLandform(LandformSample const& sample, LandformConfig co
     LandformShape out{};
     out.deposits.fan = sample.foothillFan;
     out.offsetDelta = cfg.hillsAmplitude * 0.45f * sample.foothillFan;
-    out.flatten = 0.4f * sample.foothillFan;
+    out.flatten = 0.85f * sample.foothillFan;
+    out.talus = 0.32f * sample.foothillFan;
+    out.moraine = sample.foothillMoraine;
     for (size_t i = 0; i < sample.count; ++i) {
         auto const& high = sample.cells[i];
-        if (high.onBelt) continue;
+        if (high.onBelt || high.weight <= 0) continue;
         bool const plateau = high.kind == Landform::Plateau;
         if (!plateau && high.kind != Landform::Alpine && high.kind != Landform::Folded) continue;
         for (size_t j = 0; j < sample.count; ++j) {
             auto const& low = sample.cells[j];
             if (low.onBelt || low.traits.seed == high.traits.seed) continue;
-            if (plateau ? low.kind != Landform::Karst : (low.kind != Landform::Vanilla && low.kind != Landform::Basin)) continue;
-            float edge = 4.0f * high.weight * low.weight;
+            // 平原扩展转走的权重仍按各自的低地中心塑形，跳过汇总用的虚拟格子。
+            if (low.kind == Landform::Vanilla && low.plainTransfer > 0) continue;
+            bool const lowland = low.kind == Landform::Vanilla || low.kind == Landform::Basin || low.kind == Landform::Hills;
+            if (!lowland && !(plateau && (low.kind == Landform::Karst || low.kind == Landform::Butte))) continue;
+            float const edge = 4.0f * high.weight * (low.weight + low.plainTransfer);
             if (edge <= 0.0001f) continue;
             double const dx = high.localX - low.localX, dz = high.localZ - low.localZ;
             double const length = std::hypot(dx, dz);
@@ -1315,17 +1363,39 @@ LandformShape transitionLandform(LandformSample const& sample, LandformConfig co
             double const slots = across / (230.0 * high.traits.scale)
                                + 0.52 * noise::perlin2D(across / 410.0, along / 300.0, seed);
             float const distance = static_cast<float>(std::abs(slots - std::round(slots)));
-            if (plateau) {
+            if (plateau && low.kind == Landform::Karst) {
                 // 台地崖脚被溶沟分割为低矮的石灰岩台阶。
                 float const bench = noise::smoothstep(0.06f, 0.18f, distance) * (1.0f - run);
                 out.offsetDelta += edge * cfg.plateauHeight * (0.25f * bench - 0.12f * (1.0f - bench));
                 continue;
             }
+            if (plateau) {
+                // 干旱台缘沿沟间分水线残留方山，向荒漠一侧逐渐蚀成窄石柱。
+                float const dry = low.traits.climate ? low.traits.climate->hotDry : aridityAt(low.localX, low.localZ, seed);
+                float const apron = edge * noise::smoothstep(0.18f, 0.75f, dry);
+                if (apron <= 0) continue;
+                float const erosion = noise::perlin2D(across / 125, along / 85, salt(seed, 0xD201));
+                float const remnant = noise::smoothstep(-0.10f, 0.20f, erosion);
+                float const radius = noise::lerp(0.22f, 0.052f, run);
+                float const pillar = 1 - noise::smootherstep(radius * 0.52f, radius, 0.5f - distance);
+                float const wash = 1 - noise::smoothstep(0.025f, 0.13f, distance);
+                out.offsetDelta += apron * cfg.plateauHeight * (0.92f * pillar * remnant - 0.14f * wash);
+                out.talus += apron * remnant * 4 * pillar * (1 - pillar);
+                out.deposits.wash += apron * wash;
+                out.canyon += apron * wash * 0.32f * (1 - run);
+                out.badlands += apron;
+                continue;
+            }
             float const width = noise::lerp(0.08f, 0.47f, run);
             float const fan = edge * (1.0f - noise::smoothstep(0.32f * width, width, distance));
             float const height = high.kind == Landform::Alpine ? cfg.alpineHeight : cfg.foldedHeight;
-            out.offsetDelta += height * (edge * 0.045f + fan * (0.16f - 0.12f * run));
-            out.flatten += fan * 0.5f;
+            // 支脊向低处变矮，谷口向外展宽。冲积扇两侧留下碎石和寒区冰碛。
+            float const spur = edge * (1 - run) * noise::smoothstep(0.12f, 0.39f, distance);
+            float const cold = high.traits.climate ? high.traits.climate->cold : 0.0f;
+            out.offsetDelta += height * (0.13f * spur + fan * (0.13f - 0.11f * run));
+            out.talus += 0.68f * spur + 0.30f * fan * (1 - run);
+            out.moraine += cold * fan * noise::smoothstep(0.12f, 0.52f, distance / width);
+            out.flatten += fan * (0.35f + 0.55f * run);
             out.deposits.fan += fan;
         }
     }

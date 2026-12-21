@@ -658,6 +658,7 @@ protected:
                         c.probe.glacier += w * p.glacier;
                         c.probe.badlands += w * p.badlands;
                         c.probe.moraine += w * p.moraine;
+                        c.probe.meadow += w * p.meadow;
                         c.probe.bare += w * p.bare;
                         c.probe.scrub += w * p.scrub;
                         c.probe.talus += w * p.talus;
@@ -831,6 +832,14 @@ private:
         auto const& p = mPal;
         Block const* cap = nullptr;
         bool pool = false;
+        auto const& sediment = c.probe.deposits;
+        if (!c.liquid && mConfig.decoration.volcanicSurface && c.probe.crater < 0.1f
+            && sediment.ash > 0.46f + 0.40f * patch && sediment.lavaFlow < 0.24f
+            && (c.kind == Kind::VolcanicFoothills || c.kind == Kind::LavaField || c.kind == Kind::Original)) {
+            auto const* ash = slope < 1.2f && patch > -0.13f && p.ash ? p.ash : p.tuff;
+            paint(x, y, z, 2, ash, {&p.soil, &p.rock, &p.sand});
+            return true;
+        }
         switch (c.kind) {
         case Kind::AlpineMeadow:
             cap = p.grassBlock;
@@ -866,10 +875,16 @@ private:
             if (!c.water) paint(x, y - 1, z, 2, patch > 0 ? p.duneSand : p.clay, {&p.soil, &p.rock});
             break;
         case Kind::DrumlinPasture: cap = p.grassBlock; pool = patch < -0.4f; break;
-        case Kind::BrokenHills: cap = slope > 1.2f ? p.andesite : patch < 0.1f ? p.coarseDirt : p.grassBlock; break;
+        case Kind::BrokenHills:
+            cap = slope > 1.2f ? p.andesite : (patch < 0.1f && c.probe.meadow < 0.5f ? p.coarseDirt : p.grassBlock);
+            break;
         case Kind::Tepui: cap = patch > 0.05f ? p.grassBlock : p.moss; pool = patch < -0.30f; break;
         case Kind::BadlandsGully:
-            if (slope < 0.6f && c.probe.deposits.wash > 0.18f) cap = patch < 0 ? p.coarseDirt : p.redSand;
+            if (!c.liquid && sediment.wash > 0.18f) {
+                cap = patch < 0 ? p.gravel : p.redSand;
+            } else if (mConfig.decoration.strataBands && c.probe.talus > 0.12f && slope > 1) {
+                paintStrata(x, z, y, std::max(mVolume.bottom, lowestNeighbor(x, z) + 1));
+            }
             break;
         case Kind::Butte: return true;
         case Kind::DolineMeadow:
@@ -1628,8 +1643,9 @@ private:
         auto const& surface = blockAt(x, c.y, z);
         if (!mPal.plantSoil.contains(surface) && !(c.kind == Kind::Atoll && mPal.sand.contains(surface)) && !(shoulder && mPal.rock.contains(surface))) return;
         bool const exposed = dwarf || shoulder || (c.y > timber - 15 && highland);
-        bool const coldFoothill = c.climate.cold > 0.6f && c.probe.dominant == Landform::Hills
-                               && containsAny(c.biome, {"forest"}) && !containsAny(c.biome, {"birch", "flower"});
+        bool const coldFoothill = c.climate.cold > 0.6f && !containsAny(c.biome, {"birch", "flower"})
+                               && ((c.probe.dominant == Landform::Hills && forest)
+                                   || (c.probe.deposits.fan > 0.24f && !isDryBiome(c.biome)));
         bool const conifer = exposed || coldFoothill
                           || (containsAny(c.biome, {"taiga", "grove"}) && !containsAny(c.biome, {"cherry", "mangrove"}));
         bool const woods = conifer || forest || jungle;
@@ -1640,7 +1656,10 @@ private:
                             || (c.probe.dominant == Landform::Basin && c.climate.wet > 0.45f);
         bool const valley = wetValley || c.probe.deposits.fan > 0.26f || c.probe.talus > 0.20f;
         if (companion && (savanna || (!valley && !birchGrove) || grove < 0.43f)) return;
-        float const chance = mConfig.decoration.groveTreeChance * grove
+        // 草甸中心稀疏，外围逐渐恢复林冠。火山外坡在积灰带之外恢复林地。
+        float const soil = mConfig.decoration.volcanicSurface ? c.probe.deposits.volcanicSoil : 0;
+        float const cover = (1 - 0.94f * c.probe.meadow) * (1 + 2.5f * soil);
+        float const chance = mConfig.decoration.groveTreeChance * grove * cover
                            * (savanna ? 0.65f : (valley || birchGrove ? 2.4f : (woods ? 1.0f : 0.35f)))
                            * (shoulder ? 1.0f : 1.0f - c.probe.bare);
         float const density = c.kind == Kind::AlpineMeadow ? 0.07f : c.kind == Kind::DrumlinPasture ? 0.20f : 1.0f;

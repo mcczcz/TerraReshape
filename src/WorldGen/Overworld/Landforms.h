@@ -63,6 +63,7 @@ struct LandformCell {
     double         localX = 0.0, localZ = 0.0; // 相对分区中心的塑形坐标
     bool           onBelt = false; // 带内使用跨区连续的横向相位和纵向坐标
     float          detailGain = 1.0f;
+    float          plainTransfer = 0.0f; // 扩展平原时转移的权重
 };
 
 struct LandformSample {
@@ -72,12 +73,14 @@ struct LandformSample {
     PlainBiome plainBiome{};
     float ridgeY{}, summit{}, beltGorge{}; // 造山带横截面和主峰锚定权重
     float foothillFan = 0.0f;
+    float foothillMoraine = 0.0f;
     size_t                                     count = 0;
     LandformWeights                            weights{}; // 按种类汇总，供诊断与峡谷等全局量使用
 };
 
 struct SurfaceDeposits {
     float fan{}, braid{}, playa{}, wash{}, lavaFlow{}, spring{};
+    float ash{}, volcanicSoil{};
 
     void add(SurfaceDeposits const& s, float w) noexcept {
         fan += w * s.fan;
@@ -86,6 +89,8 @@ struct SurfaceDeposits {
         wash += w * s.wash;
         lavaFlow += w * s.lavaFlow;
         spring += w * s.spring;
+        ash += w * s.ash;
+        volcanicSoil += w * s.volcanicSoil;
     }
 };
 
@@ -100,6 +105,7 @@ struct LandformShape {
     float offsetDelta = 0.0f; // 连续高度增量，offset 单位下 1 格 = 1/128
     float featureDelta = 0.0f; // 分区内的离散峰体高度
     float landmark    = 0.0f; // 台地顶面、高山主脊或盆底的覆盖权重
+    float levelGround = 0.0f; // 单格子内部的平缓腹地比例，汇总时再乘分区权重
     float rugged      = 0.0f; // [0, 1]，越高越崎岖（降低 factor）
     float flatten     = 0.0f; // [0, 1]，越高越平整（提高 factor、压低 jag）
     float jagSignal   = 0.0f; // [0, 1]，额外 jag，最终乘 jaggednessBoost

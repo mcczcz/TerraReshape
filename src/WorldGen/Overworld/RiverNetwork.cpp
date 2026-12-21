@@ -357,7 +357,6 @@ RiverColumn sampleNetwork(std::shared_ptr<Config const> const& config, Overworld
         float const channel = 1.0f - noise::smootherstep(0.30f, 1.15f, r);
         float const center = gate * (1.0f - noise::smootherstep(0.22f, 0.72f, r));
         result.oxbow = std::max(result.oxbow, oldChannel);
-        result.terrace = std::max(result.terrace, bench);
         result.channel = std::max(result.channel, channel);
         result.center = std::max(result.center, center);
         float const valley = noise::clamp01(1.0f - r / 1.65f);
@@ -387,6 +386,14 @@ RiverColumn sampleNetwork(std::shared_ptr<Config const> const& config, Overworld
         float bed = surfaceY - gate * noise::lerp(plainCut, localDepth * valley, steep);
         // 河网在完整地形上选线，再在自己的河心压到纵剖面，不压掉两岸地貌。
         bed = noise::lerp(bed, std::min(bed, grade - depth), center);
+        // 缓流两岸连成略向河心倾斜的漫滩，遇到高岸、陡坡和河口逐渐收窄。
+        float const floodplain = gate * banks * noise::smoothstep(0.94f, 1.32f, r)
+                               * (1 - noise::smoothstep(0.04f, 0.36f, steep))
+                               * (1 - noise::smoothstep(5, 17, std::abs(relief)))
+                               * noise::smoothstep(63, 69, grade) * (1 - noise::smoothstep(98, 125, grade))
+                               * (1 - noise::clamp01(oldChannel + pointBar));
+        bed = noise::lerp(bed, grade + 1.55f + 0.48f * r, floodplain);
+        result.terrace = std::max({result.terrace, bench, floodplain});
         bed = noise::lerp(bed, grade + 3.5f, bench);
         bed = noise::lerp(bed, grade + 0.75f, pointBar);
         // 积水线以内完整采用同一湖床标高，只有干岸向周围地面渐变。

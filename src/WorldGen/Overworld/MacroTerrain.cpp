@@ -84,17 +84,44 @@ float presenceOf(LandformCell const& cell) noexcept {
     }
 }
 
-// 主波沿走向弯曲但不会因多层 fBm 相消而消失。使用世界方块坐标，不随大陆缩放。
-float viewWave(int x, int z, uint64_t seed, float configuredAmplitude, float valleyFloor) noexcept {
-    if (configuredAmplitude <= 0) return 0;
-    constexpr double tau = 6.283185307179586;
-    auto const key = noise::deriveSeed(seed, 0xA11CE08ull);
-    double const angle = tau * noise::hashToUnit(static_cast<uint32_t>(key));
-    double const u = x * std::cos(angle) + z * std::sin(angle), v = z * std::cos(angle) - x * std::sin(angle);
-    double const phase = u / 254.0 + 0.26 * std::sin(tau * v / 540.0)
-                       + 0.36 * noise::perlin2D(u / 1600.0, v / 1260.0, key);
-    float const amplitude = std::clamp(configuredAmplitude + 12.0f * noise::perlin2D(u / 920, v / 750, key), 30.0f, 60.0f);
-    return amplitude * (static_cast<float>(std::sin(tau * phase)) + valleyFloor);
+// 分区内沿地貌走向采样两种尺度，造山带直接使用弯曲的横剖面和沿脊距离。
+float viewRelief(LandformCell const& cell, LandformShape const& shape, float presence,
+                 double wx, double wz, float amplitude) noexcept {
+    if (amplitude <= 0 || presence <= 0) return 0;
+    auto const& t = cell.traits;
+    double const c = std::cos(t.angle), s = std::sin(t.angle);
+    double const x = cell.onBelt || cell.kind == Landform::Rift ? cell.localX : wx;
+    double const z = cell.onBelt || cell.kind == Landform::Rift ? cell.localZ : wz;
+    double const u = (x * c + z * s) / t.scale, v = (z * c - x * s) / t.scale;
+    float const flat = noise::clamp01(shape.flatten / presence);
+    double across = 260, along = 430;
+    float gain;
+    switch (cell.kind) {
+    case Landform::Hills: gain = 1.0f; break;
+    case Landform::Alpine:
+        across = 185;
+        along = 550;
+        gain = (1.35f + 0.65f * noise::clamp01(shape.rugged / presence)) * (1 - 0.90f * flat);
+        break;
+    case Landform::Cuesta:
+    case Landform::Folded: across = 170; along = 610; gain = 0.83f; break;
+    case Landform::Plateau: gain = 0.42f - 0.20f * flat; break;
+    case Landform::Basin: gain = 0.58f * (1 - flat) + 0.08f; break;
+    case Landform::Rift: across = 330; along = 640; gain = 0.56f - 0.46f * flat; break;
+    case Landform::Volcano:
+        // 锥面和流道已有径向坡度，外围低地才叠加缓丘。
+        gain = 0.44f * (1 - noise::clamp01(shape.volcanic / presence));
+        break;
+    case Landform::Karst: gain = 0.18f; break;
+    case Landform::Butte: gain = 0.24f; break;
+    default: return 0;
+    }
+    auto const key = noise::deriveSeed(t.seed, 0xA11CE08ull);
+    float const wide = noise::perlin2D(u / across, v / along, key);
+    float const detail = noise::perlin2D((u + 0.36 * v) / (across * 0.54), v / (along * 0.72), key ^ 0x91u);
+    float const level = shape.levelGround;
+    return amplitude * t.amplitude * noise::lerp(gain, 0.085f, level)
+         * (1.48f * wide + 0.52f * detail * (1 - level));
 }
 
 float fractureZone(int x, int z, uint64_t seed, LandformWeights const& w, float cliffs) noexcept {
@@ -195,6 +222,7 @@ MacroTerrainEval terrainBeforeRivers(
     float       newOffset      = vanillaOffset;
     float       newFactor      = vanillaFactor;
     float       newJag         = vanillaJag;
+    float levelGround = 0;
     if (inlandMask > 1e-4f) {
         auto const [wx, wz] = warpLandformCoords(worldBlockX, worldBlockZ, worldSeed, hScale);
         float const canyonZone = noise::smootherstep(0.0f, 0.25f, noise::fbm2D(wx / 2600.0, wz / 2600.0,
@@ -216,11 +244,14 @@ MacroTerrainEval terrainBeforeRivers(
             * noise::fbm2D(wx / 1000.0, wz / 1000.0, noise::deriveSeed(worldSeed, 0xA11CE02ull), 3, 2.0f, 0.35f);
         float const peakY = std::clamp(static_cast<float>(cfg.peakHeight), 160.0f, 315.0f);
         float targetSum = 0.0f;
-        float blendWeight = 0.0f, activeWeight = 0.0f, sumPresence = 0.0f, profileSum = 0.0f, summitPin = 0.0f, valleyFloor = 0.0f;
+        float blendWeight = 0.0f, activeWeight = 0.0f, sumPresence = 0.0f, profileSum = 0.0f, summitPin = 0.0f;
+        float reliefY = 0.0f;
+        float const amplitude = std::clamp(cfg.viewReliefBlocks, 0.0f, 60.0f);
         float rugged        = 0.0f;
         float flatten       = reliefGate * transition.flatten;
         float jagSignal     = 0.0f;
-        float subCanyon     = 0.0f;
+        float subCanyon     = transition.canyon;
+        out.biome.badlands = inlandMask * reliefGate * transition.badlands;
         for (size_t i = 0; i < sample.count; ++i) {
             LandformCell const& cell = sample.cells[i];
             if (cell.kind == Landform::Vanilla || cell.weight <= 0.0f) {
@@ -231,6 +262,8 @@ MacroTerrainEval terrainBeforeRivers(
             // 丘陵可以延伸到海岸附近；其余大地貌只在 reliefGate 内生效。
             float const gate = cell.kind == Landform::Hills ? 1.0f : reliefGate;
             float const coverage = inlandMask * gate;
+            levelGround += coverage * cell.weight * shape.levelGround;
+            reliefY += coverage * std::min(cell.weight, presence) * viewRelief(cell, shape, presence, wx, wz, amplitude);
             if (gullyCoverage) *gullyCoverage += coverage * std::max(0.0f, presence - shape.flatten);
             out.biome.volcanic = std::max(out.biome.volcanic, coverage * shape.volcanic);
             out.biome.crater = std::max(out.biome.crater, coverage * shape.crater);
@@ -251,18 +284,22 @@ MacroTerrainEval terrainBeforeRivers(
             out.biome.sinkholeFloor += coverage * shape.sinkholeFloor;
             out.biome.tepuiTop += coverage * shape.tepuiTop;
             auto const profile = heightProfile(cell.kind);
-            float const w = cell.weight * gate * profile.strength;
+            float const localStrength = noise::lerp(profile.strength, 0.97f, shape.levelGround);
+            float const w = cell.weight * gate * localStrength;
             float targetY = landformTargetY(cell, shape, profile.baseY, regionalY, presence, peakY,
                                                   config.landforms.plateauStep);
             if (cell.onBelt && cell.kind == Landform::Alpine) {
-                targetY = noise::lerp(targetY, sample.ridgeY, 0.86f);
-                summitPin += cell.weight * sample.summit;
+                float const valley = noise::clamp01(shape.flatten / std::max(presence, cell.weight));
+                targetY = noise::lerp(targetY, sample.ridgeY, 0.86f * (1 - valley));
+                summitPin += cell.weight * sample.summit * (1 - valley);
             } else if (cell.onBelt && cell.kind == Landform::Basin) {
-                targetY = noise::lerp(targetY, 60.0f, 0.90f);
-                valleyFloor += cell.weight;
+                // 山间槽谷留出高于海面的宽谷底，独立盆地仍按原有深度沉降。
+                targetY = noise::lerp(targetY, 76.0f + 0.42f * regionalY, 0.94f);
+            } else if (cell.kind == Landform::Hills) {
+                targetY = noise::lerp(targetY, 89.0f + 0.50f * regionalY, shape.levelGround);
             }
             sumPresence += cell.weight * presence;
-            profileSum += cell.weight * profile.strength;
+            profileSum += cell.weight * localStrength;
             activeWeight += cell.weight * gate;
             targetSum += w * yToOffset(targetY);
             blendWeight += w;
@@ -304,9 +341,11 @@ MacroTerrainEval terrainBeforeRivers(
         out.gates.blend = strength;
         out.gates.view = cfg.viewReliefBlocks > 0 ? inlandMask * activeWeight : 0;
         out.gates.summit = inlandMask * reliefGate * summitPin;
-        // 混合之后再放入视距尺度的起伏，避免台地、盆地的平整度和目标混合重复衰减它。
+        // 扇面越接近谷底，越少受周边山坡的起伏干扰。
+        float const apron = inlandMask * reliefGate * noise::clamp01(transition.flatten);
+        levelGround = std::max(levelGround, apron);
         float y = offsetToY(noise::lerp(vanillaOffset, targetOffset, strength));
-        y += out.gates.view * viewWave(worldBlockX, worldBlockZ, worldSeed, cfg.viewReliefBlocks, valleyFloor);
+        y += reliefY * (1 - 0.85f * apron);
         y = noise::lerp(y, peakY, out.gates.summit);
         // 峡谷网按区域出现，台地分区内加深成峡谷地。
         float const canyonLine  = 1.0f - noise::smootherstep(0.02f, 0.12f, canyonField);
@@ -348,14 +387,14 @@ MacroTerrainEval terrainBeforeRivers(
         float const landJag  = vanillaJag * jagKeep + jagSignal * jagBoost;
         newJag               = noise::lerp(vanillaJag, landJag, inlandMask);
 
-        float const plain = inlandMask * sample.plainWeight;
+        levelGround = noise::clamp01(levelGround) * (1 - incision);
+        float const plain = inlandMask * sample.plainWeight * (1 - incision);
         if (plain > 0) {
             // 地势在河网选线之前收平。宽缓的基面随区域起伏，留下浅洼和低丘。
             float const plainY = 77 + regionalY * 0.32f
                 + 4 * noise::perlin2D(wx / 240, wz / 240, noise::deriveSeed(worldSeed, 0xA110B1u));
             newOffset = noise::lerp(newOffset, yToOffset(plainY), plain);
-            newFactor = noise::lerp(newFactor, std::max(newFactor, 640.0f), plain);
-            newJag *= 1 - plain;
+            levelGround = std::max(levelGround, plain);
             if (plain >= 0.65f) out.biome.plainBiome = sample.plainBiome;
         }
 
@@ -392,13 +431,27 @@ MacroTerrainEval terrainBeforeRivers(
         newFactor     *= noise::lerp(1.0f, mountainFactor, coast.rugged);
     }
 
+    // 只在低缓的陆侧铺开滨海平原，海崖、峡湾和沙丘等专属海岸仍按各自剖面生成。
+    float const lowland = out.landforms[static_cast<size_t>(Landform::Hills)]
+                        + out.landforms[static_cast<size_t>(Landform::Basin)];
+    if (config.coast.enabled && noises && lowland > 0 && inlandMask > 0 && vanillaOffset < -0.31f) {
+        float const plain = inlandMask * lowland * coast.weights[static_cast<size_t>(CoastStyle::Vanilla)]
+                          * sampleProvinceClimate(*noises, worldSeed, worldBlockX, worldBlockZ).maritime
+                          * (1 - noise::smootherstep(-0.44f, -0.31f, vanillaOffset)) * out.gates.canyonKeep;
+        newOffset = noise::lerp(newOffset, yToOffset(70.0f + 0.35f * kBlocksPerOffset * out.macroElevation), plain);
+        levelGround = std::max(levelGround, plain);
+    }
+    newFactor = noise::lerp(newFactor, std::max(newFactor, 640.0f), levelGround);
+    newJag *= 1 - levelGround;
+    if (gullyCoverage) *gullyCoverage *= 1 - levelGround;
     if (cfg.volumetricTerrain) {
         float const cliffs = coast.weights[static_cast<size_t>(CoastStyle::Cliffs)];
         float const stacks = coast.weights[static_cast<size_t>(CoastStyle::Stacks)];
         float const land = inlandMask * reliefGate;
         auto& p = out.sculpt;
-        p.shattered = fractureZone(worldBlockX, worldBlockZ, worldSeed, out.landforms, cliffs) * std::max(land, cliffs);
-        p.spires = std::max(p.shattered, land * out.landforms[static_cast<size_t>(Landform::Karst)]);
+        p.shattered = fractureZone(worldBlockX, worldBlockZ, worldSeed, out.landforms, cliffs)
+                    * std::max(land * (1 - levelGround), cliffs);
+        p.spires = std::max(p.shattered, land * (1 - levelGround) * out.landforms[static_cast<size_t>(Landform::Karst)]);
         p.cuestaArch = land * out.landforms[static_cast<size_t>(Landform::Cuesta)];
         p.seaArch = noise::clamp01(cliffs + stacks);
         if (p.shattered > 0) {
@@ -512,7 +565,7 @@ MacroTerrainEval evaluateOverworldMacro(
         out.gates.lakeKeep = 1 - lake.bank;
     }
     if (surfaceY != baseY) out.reshapedOffset = yToOffset(surfaceY);
-    float const keep = out.gates.riverKeep * out.gates.lakeKeep;
+    float const keep = std::min(out.gates.riverKeep, 1 - river.terrace) * out.gates.lakeKeep;
     if (keep < 1) {
         out.reshapedJag *= keep;
         out.reshapedFactor = noise::lerp(std::max(out.reshapedFactor, 640.0f), out.reshapedFactor, keep);
@@ -565,7 +618,13 @@ LandformSurfaceProbe probeLandformSurface(
                             * fractureZone(worldBlockX, worldBlockZ, worldSeed, sample.weights, cliffWeight);
     probe.nonVanilla            = 1.0f - sample.weights[static_cast<size_t>(Landform::Vanilla)];
     auto const [wx, wz] = warpLandformCoords(worldBlockX, worldBlockZ, worldSeed, hScale);
-    probe.deposits.add(transitionLandform(sample, config.landforms).deposits, masks.inland * masks.relief);
+    auto const transition = transitionLandform(sample, config.landforms);
+    float const land = masks.inland * masks.relief;
+    probe.deposits.add(transition.deposits, land);
+    probe.moraine = land * transition.moraine;
+    probe.badlands = land * transition.badlands;
+    probe.talus = land * transition.talus;
+    float levelGround = 0;
     for (size_t i = 0; i < sample.count; ++i) {
         LandformCell const& cell = sample.cells[i];
         if (cell.kind == Landform::Vanilla || cell.weight <= 0.0f) {
@@ -573,6 +632,9 @@ LandformSurfaceProbe probeLandformSurface(
         }
         LandformShape const shape = evaluateLandform(cell, wx, wz, presenceOf(cell), worldSeed, hScale, config.landforms, noises);
         float const gate = masks.inland * (cell.kind == Landform::Hills ? 1.0f : masks.relief);
+        float const level = gate * cell.weight * shape.levelGround;
+        levelGround += level;
+        if (cell.kind == Landform::Hills) probe.meadow += level;
         probe.volcanic = std::max(probe.volcanic, gate * shape.volcanic);
         probe.crater   = std::max(probe.crater, gate * shape.crater);
         probe.glacier += gate * shape.glacier;
@@ -587,6 +649,12 @@ LandformSurfaceProbe probeLandformSurface(
             probe.foldDip += gate * shape.foldDip;
         }
     }
+    probe.fracturedRock *= 1 - std::max(levelGround, land * noise::clamp01(transition.flatten)) * (1 - cliffWeight);
+    if (config.decoration.volcanicSurface) {
+        probe.bare = noise::lerp(probe.bare, 0.92f, probe.deposits.ash);
+        probe.bare *= 1 - 0.85f * probe.deposits.volcanicSoil;
+    }
+    probe.bare = noise::clamp01(probe.bare);
     return probe;
 }
 
