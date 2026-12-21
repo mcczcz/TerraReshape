@@ -8,6 +8,7 @@
 #include "WorldGen/Overworld/Hydrology.h"
 #include "WorldGen/Overworld/TerrainVolume.h"
 #include "WorldGen/Overworld/TerrainBiome.h"
+#include "WorldGen/Overworld/Strongholds.h"
 #include "WorldGen/Overworld/Villages.h"
 #include "mc/world/level/BlockVolumeTarget.h"
 #include "mod/Global.h"
@@ -2310,6 +2311,7 @@ LL_TYPE_INSTANCE_HOOK(
 } // namespace
 
 void registerTerrainDecorationHook() {
+    registerStrongholdHook();
     registerVillageResidentHooks();
     registerHighWaterHook();
     TerrainSurfaceHook::hook();
@@ -2321,6 +2323,7 @@ void registerTerrainDecorationHook() {
 
 void unregisterTerrainDecorationHook() {
     TerrainDecorationHook::unhook();
+    unregisterStrongholdHook();
     unregisterVillageResidentHooks();
     TreeDecorationScopeHook::unhook();
     NaturalTreeSpawnHook::unhook();

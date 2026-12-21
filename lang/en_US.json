@@ -1,6 +1,9 @@
 {
     "mod.loaded": "Mod loaded",
     "mod.enabled": "Mod enabled",
+    "strongholds.hook_failed": "Stronghold generation hook failed with code {}.",
+    "strongholds.room": "Stronghold room {} at {} {} {}, facing inward along ({}, {}).",
+    "strongholds.generated": "Stronghold stairs at {} {} {} with {} additional rooms planned.",
     "biomes.hook_failed": "Overworld biome mapping could not start. Check the terrain and climate hooks.",
     "biomes.missing_provinces": "These landform biomes were not registered and will use the previous biome mapping: {}. Check mods/TerraReshape/behavior_packs/TerraReshape_BP/manifest.json and the server content log.",
     "biomes.source_in_use": "Another generator wrapper still owns the Overworld biome source. Unloading would invalidate it.",

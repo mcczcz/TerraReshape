@@ -1,6 +1,9 @@
 {
     "mod.loaded": "模组已加载",
     "mod.enabled": "模组已启用",
+    "strongholds.hook_failed": "要塞生成钩子注册失败，错误码 {}。",
+    "strongholds.room": "要塞房间 {} 中心位于 {} {} {}，入口朝内方向为 ({}, {})。",
+    "strongholds.generated": "要塞起始楼梯位于 {} {} {}，规划了 {} 间新房间。",
     "biomes.hook_failed": "主世界群系与地貌联动未能启用，请检查地形与气候 Hook。",
     "biomes.missing_provinces": "世界未注册以下地貌群系，将沿用原有群系选择：{}。请检查 mods/TerraReshape/behavior_packs/TerraReshape_BP/manifest.json 和服务端的内容日志。",
     "biomes.source_in_use": "主世界群系源仍被其他生成器包装器持有，无法安全卸载。",

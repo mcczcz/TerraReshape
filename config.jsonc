@@ -19,6 +19,8 @@
     "overworld": {
         // 在新生成区块中放置地貌村庄，并为原版村庄接入附属建筑。
         "villages": true,
+        // 扩建主世界地下要塞，保留末地传送门，增加主题房间、走廊、刷怪笼和战利品箱。
+        "dungeons": true,
         // 三维地貌：破碎悬崖、石林、岩拱、稀有浮岛，以及陡坡侧洞口（需同时开启 caves）。
         "volumetricTerrain": true,
         "enabled": true,
