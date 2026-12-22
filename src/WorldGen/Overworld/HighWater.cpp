@@ -16,6 +16,7 @@ using TickUpdate = std::function<void(BlockPos const&, Block const&, int)>;
 struct WaterColumn {
     LakeColumn lake;
     RiverStage river;
+    int plannedLevel{}; // 世界坐标采样的水面，干岸为零；边界不依赖邻块是否已生成。
 };
 
 void fillHighWater(TerrainVolume const& volume, ChunkPos const& cp, std::vector<short>* heights,
@@ -34,54 +35,43 @@ void fillHighWater(TerrainVolume const& volume, ChunkPos const& cp, std::vector<
             int const wx = cp.x * 16 + x, wz = cp.z * 16 + z;
             auto& c = col(x, z);
             c.lake = lakeAt(cfg, *binding.noises, wx, wz, binding.seed);
-            if (!c.lake.level && cfg->overworld.canyonDepth > 0)
+            if (c.lake.wet()) {
+                c.plannedLevel = c.lake.waterLevel(c.lake.channelLevel);
+            } else if (!c.lake.level && cfg->overworld.canyonDepth > 0) {
                 c.river = riverStageAt(cfg, *binding.noises, wx, wz, binding.seed);
+                c.plannedLevel = c.river.level;
+            }
         }
     }
 
     for (int x = 0; x < 16; ++x) {
         for (int z = 0; z < 16; ++z) {
-            auto const& [lake, river] = col(x, z);
-            bool const pool = lake.level ? lake.interior && std::floor(lake.bedY) < lake.level : river.level > 63;
-            bool const lakeRim = lake.level && lake.bank >= 0.99f;
+            auto const& [lake, river, plannedLevel] = col(x, z);
+            bool const pool = lake.wet() || river.level > 63;
+            bool const lakeRim = !pool && lake.level && lake.bank >= 0.99f;
             if (!pool && !lakeRim) continue;
             int const oldTop = volume.top(x, z, air);
-            // 宏观纵坡只给出河水上限。实际地面更低时，就地挖浅槽，岸外保留天然坡面。
-            int const level = lake.level ? lake.level : std::min(river.level, oldTop - 1);
+            // 入湖一侧与湖面齐平，外侧逐渐接回受实际地面限制的河水位。
+            int const level = lake.level ? lake.waterLevel(oldTop - 1) : std::min(river.level, oldTop - 1);
             if (!lake.level && level <= 63) continue;
             int top = oldTop;
-            bool lakeOutlet = false;
-            if (lake.level && lake.interior && lake.distance > 0.72f) {
-                for (auto [dx, dz] : {std::pair{-1, 0}, std::pair{1, 0}, std::pair{0, -1}, std::pair{0, 1}}) {
-                    auto const outside = lakeAt(cfg, *binding.noises, cp.x * 16 + x + dx, cp.z * 16 + z + dz, binding.seed);
-                    if (!outside.level && drainageSurfaceY(*cfg, *binding.noises, cp.x * 16 + x + dx,
-                                                           cp.z * 16 + z + dz, binding.seed) < lake.level - 1) {
-                        lakeOutlet = true;
-                        break;
-                    }
-                }
-            }
             if (pool && level < volume.end && level > volume.bottom + 1) {
-                int const bed = std::max(volume.bottom, lake.level ? static_cast<int>(std::floor(lake.bedY))
+                int const bed = std::max(volume.bottom, lake.level ? static_cast<int>(std::floor(lake.bottomAt(level)))
                                                                    : level - river.depth);
                 // 湖底一直封到本湖最深点以下。相邻列深度不同，也不会横向打开洞穴。
                 int const seal = lake.level ? std::max(volume.bottom, level - 24) : bed;
                 for (int y = seal; y <= bed; ++y) volume.at(x, y, z) = stone;
                 for (int y = bed + 1; y <= level; ++y) volume.at(x, y, z) = water;
                 for (int y = level + 1; y <= oldTop; ++y) volume.at(x, y, z) = air;
-                if (lakeOutlet && flowing) {
-                    volume.at(x, level, z) = flowing;
-                    if (tick) tick({cp.x * 16 + x, level, cp.z * 16 + z}, *volume.at(x, level, z), 1);
-                }
-                if (!lake.level && flowing && tick) {
+                if ((!lake.level || lake.channelLevel) && flowing && tick) {
                     bool lip = false;
                     for (auto [dx, dz] : {std::pair{-1, 0}, {1, 0}, {0, -1}, {0, 1}}) {
-                        int const downstream = col(x + dx, z + dz).river.level;
+                        int const downstream = col(x + dx, z + dz).plannedLevel;
                         lip |= downstream > 0 && downstream < level;
                     }
                     bool const rapid = river.rapids > 0.35f;
                     if (lip || rapid) volume.at(x, level, z) = flowing;
-                    if (lip || rapid || level < river.level)
+                    if (lip || rapid || level < plannedLevel)
                         tick({cp.x * 16 + x, level, cp.z * 16 + z}, *volume.at(x, level, z), 1);
                 }
                 top = level;

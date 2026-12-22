@@ -163,8 +163,30 @@ LakeColumn lakeAt(std::shared_ptr<Config const> const& config, OverworldNoises3d
     if (d >= outerBank) return {};
     float const shelf = p.kind == LakeKind::Salt ? 0.20f : p.kind == LakeKind::Rift ? 0.61f : 0.40f;
     float const bed = p.level - p.depth + (p.depth + 2) * noise::smootherstep(shelf, 1, d);
-    return {p.level, bed, 1 - noise::smootherstep(1.04f, outerBank, d), d < 1, d < 1.13f,
-            p.kind, p.linked, d};
+    LakeColumn lake{p.level, bed, 1 - noise::smootherstep(1.04f, outerBank, d), d < 1, d < 1.13f,
+                    p.kind, p.linked, d};
+    // 只在连通湖的岸带查实际有水的河槽。湖心保持原湖床，干谷和旧河湾不破堤。
+    if (lake.connected && lake.distance >= 0.68f) {
+        auto const river = riverStageAt(config, noises, x, z, seed);
+        if (river.activeChannel) {
+            lake.channelLevel = river.level;
+            lake.channelDepth = river.depth;
+        }
+    }
+    return lake;
+}
+
+int LakeColumn::waterLevel(int riverCeiling) const noexcept {
+    if (!channelLevel) return level;
+    // 湖内与岸顶维持同一水面，穿过外堤后逐渐恢复河道纵坡。
+    int const riverY = std::clamp(riverCeiling, 63, channelLevel);
+    return static_cast<int>(std::lround(noise::lerp(float(riverY), float(level), bank)));
+}
+
+float LakeColumn::bottomAt(int waterY) const noexcept {
+    if (!channelLevel) return bedY;
+    float const channelBed = static_cast<float>(waterY - channelDepth);
+    return interior ? std::min(bedY, channelBed) : channelBed;
 }
 
 } // namespace terra_reshape::worldgen

@@ -19,7 +19,10 @@ struct LakeColumn {
     LakeKind kind{};
     bool connected{};
     float distance{}; // 归一化湖岸距离，1 为岸顶
-    bool wet() const { return interior && bedY < level; }
+    int   channelLevel{}, channelDepth{}; // 仅连通湖岸上的活动河槽有值
+    bool wet() const { return channelLevel > 0 || (interior && bedY < level); }
+    int waterLevel(int riverCeiling) const noexcept;
+    float bottomAt(int waterY) const noexcept;
 };
 
 struct RiverColumn {
@@ -35,6 +38,7 @@ struct RiverStage {
     float pointBar{};
     int bankY{};
     float spray{}, rapids{}, island{};
+    bool activeChannel{}; // 牛轭湖的回水不作为入湖或出湖河道
 };
 
 struct RiverAnchor {

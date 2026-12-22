@@ -101,10 +101,10 @@ MacroTerrainEval evaluateOverworldMacro(
     if (lake.level) {
         out.biome.lakeShore = lake.nearShore;
         if (lake.nearShore) out.biome.lakeKind = lake.kind;
-        if (lake.wet()) out.biome.waterY = static_cast<float>(lake.level);
-        float const shore = lake.interior ? lake.bedY : std::max(surfaceY, lake.level + 2.0f);
-        float const passage = lake.connected ? river.channel * noise::smoothstep(0.68f, 0.94f, lake.distance) : 0;
-        float const target = noise::lerp(shore, std::min(shore, surfaceY), passage);
+        int const level = lake.waterLevel(lake.channelLevel);
+        if (lake.wet()) out.biome.waterY = static_cast<float>(level);
+        float const target = lake.interior || lake.channelLevel ? lake.bottomAt(level)
+                                                               : std::max(surfaceY, lake.level + 2.0f);
         surfaceY = noise::lerp(surfaceY, target, lake.bank);
         out.gates.lakeKeep = 1 - lake.bank;
     }

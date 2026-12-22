@@ -345,6 +345,7 @@ RiverColumn sampleNetwork(std::shared_ptr<Config const> const& config, Overworld
             int const pools = std::max({1, (drop + 2) / 3,
                 static_cast<int>(std::lround(length / noise::lerp(32.0f, 16.0f, from.reach.steep)))});
             int const step = static_cast<int>(std::floor(along / length * pools + 0.5));
+            stage->activeChannel = true;
             stage->level = std::max(63, head - static_cast<int>(std::lround(double(drop) * step / pools)));
             stage->depth = 1 + static_cast<int>((1.0f - r / 0.72f) * gate * (1.0f + 0.65f * std::sqrt(flow)));
             stage->rapids = std::max(stage->rapids,
@@ -431,7 +432,7 @@ RiverAnchor riverAnchorAt(std::shared_ptr<Config const> const& config, Overworld
     for (int ox = -range; ox <= range; ox += step) {
         for (int oz = -range; oz <= range; oz += step) {
             auto const stage = riverStageAt(config, noises, x + ox, z + oz, seed);
-            if (stage.level <= 0) continue;
+            if (!stage.activeChannel) continue;
             float const hL = drainageSurfaceY(*config, noises, x + ox - 12, z + oz, seed);
             float const hR = drainageSurfaceY(*config, noises, x + ox + 12, z + oz, seed);
             float const hD = drainageSurfaceY(*config, noises, x + ox, z + oz - 12, seed);
