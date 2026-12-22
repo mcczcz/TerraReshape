@@ -1,0 +1,221 @@
+#include "WorldGen/Decoration/TerrainColumns.h"
+
+#include "mc/world/level/ChunkBlockPos.h"
+#include "mc/world/level/biome/Biome.h"
+#include "mc/world/level/chunk/LevelChunk.h"
+#include "mc/world/level/levelgen/synth/OverworldNoises3d.h"
+
+#include <mutex>
+#include <utility>
+
+namespace terra_reshape::worldgen::decoration {
+
+namespace {
+
+HabitatPatch sampleHabitat(int x, int z, uint64_t seed) {
+    auto field = [&](double scale, uint64_t salt) {
+        return noise::perlin2D(x / scale, z / scale, noise::deriveSeed(seed, salt));
+    };
+    float const opening = field(109, 0xD3A0u) + 0.38f * field(34, 0xD3A1u);
+    return {noise::smoothstep(0.16f, 0.42f, opening),
+            noise::smoothstep(0.06f, 0.34f, field(54, 0xD3A2u)),
+            noise::smoothstep(0.22f, 0.42f, field(82, 0xD3A3u))};
+}
+
+} // namespace
+
+TerrainColumns::TerrainColumns(::LevelChunk& chunk, uint64_t seed, OverworldNoises3d const* noises,
+               std::shared_ptr<Config const> const& config)
+: mChunk(chunk),
+  mPal(palette()),
+  mSeed(seed),
+  mNoises(noises),
+  mConfigPtr(config),
+  mConfig(*mConfigPtr),
+  mMinY(chunk.mMin->y),
+  mMinX(chunk.mPosition->x * 16),
+  mMinZ(chunk.mPosition->z * 16),
+  mChunkX(chunk.mPosition->x),
+  mChunkZ(chunk.mPosition->z) {}
+
+std::shared_ptr<SurfaceSamples const> TerrainColumns::surfaceSamplesAt(
+    std::shared_ptr<Config const> const& config, OverworldNoises3d const* noises, uint64_t seed, int chunkX, int chunkZ
+) {
+    if (!noises) {
+        static auto const empty = std::make_shared<SurfaceSamples const>();
+        return empty;
+    }
+
+    struct Entry {
+        std::mutex mutex;
+        std::shared_ptr<Config const> config;
+        OverworldNoises3d const* noises{};
+        uint64_t seed{};
+        int x{}, z{};
+        std::shared_ptr<SurfaceSamples const> samples;
+    };
+    // 地表绘制和后处理可在不同线程运行，按附近区块复用采样。
+    constexpr unsigned span = 16;
+    static std::array<Entry, span * span> cache{};
+    auto& entry = cache[(static_cast<unsigned>(chunkX) % span) * span + static_cast<unsigned>(chunkZ) % span];
+    std::lock_guard lock(entry.mutex);
+    if (entry.config == config && entry.noises == noises && entry.seed == seed && entry.x == chunkX && entry.z == chunkZ) {
+        return entry.samples;
+    }
+
+    auto samples = std::make_shared<SurfaceSamples>();
+    bool const probeLandforms = config->overworld.enabled && (config->landforms.enabled || config->coast.enabled);
+    for (int i = 0; i < 5; ++i) {
+        for (int j = 0; j < 5; ++j) {
+            int const qx = chunkX * 4 + i, qz = chunkZ * 4 + j;
+            auto& sample = (*samples)[i * 5 + j];
+            sample.climate = sampleProvinceClimate(*noises, seed, qx * 4, qz * 4);
+            sample.patch = sampleHabitat(qx * 4, qz * 4, seed);
+            if (probeLandforms) {
+                float const offset = noises->computeNoiseValues({qx, qz}).offset;
+                sample.probe = probeLandformSurface(*config, qx * 4, qz * 4, seed, offset, noises);
+            }
+        }
+    }
+    entry.config = config;
+    entry.noises = noises;
+    entry.seed = seed;
+    entry.x = chunkX;
+    entry.z = chunkZ;
+    entry.samples = std::move(samples);
+    return entry.samples;
+}
+
+void TerrainColumns::sampleEnvironment(int x, int z, ColumnInfo& c) {
+    auto const& samples = *mSurfaceSamples;
+    c.dither = noiseAt(x, z, 48.0, 0xDEC0002u) + 0.4f * noiseAt(x, z, 5.0, 0xDEC0006u);
+    auto const localY = static_cast<short>(std::clamp(c.y - mMinY, 0, 32767));
+    auto const& biome = mChunk.getBiome({static_cast<uchar>(x), ::ChunkLocalHeight{localY}, static_cast<uchar>(z)});
+    c.biomeHash = biome.mHash->getHash();
+    auto const& name = biome.mHash->getString();
+    c.kind = customBiome(name);
+    c.biome = decorationHabitat(name, c.kind);
+    float const fx = (x % 4) * 0.25f, fz = (z % 4) * 0.25f;
+    for (int i = 0; i < 2; ++i) {
+        for (int j = 0; j < 2; ++j) {
+            float const w = (i ? fx : 1.0f - fx) * (j ? fz : 1.0f - fz);
+            auto const& [climate, p, patch] = samples[(x / 4 + i) * 5 + z / 4 + j];
+            c.patch.glade += w * patch.glade;
+            c.patch.bloom += w * patch.bloom;
+            c.patch.windfall += w * patch.windfall;
+            c.climate.maritime += w * climate.maritime;
+            c.climate.cold += w * climate.cold;
+            c.climate.hotDry += w * climate.hotDry;
+            c.climate.wet += w * climate.wet;
+            c.probe.rain += w * p.rain;
+            c.probe.pass += w * p.pass;
+            c.probe.drownedForest += w * p.drownedForest;
+            c.probe.duneCoast += w * p.duneCoast;
+            c.probe.shorePlatform += w * p.shorePlatform;
+            c.probe.deposits.add(p.deposits, w);
+            for (size_t k = 0; k < kLandformCount; ++k) c.probe.weights[k] += w * p.weights[k];
+            c.probe.nonVanilla += w * p.nonVanilla;
+            c.probe.cove += w * p.cove;
+            c.probe.volcanic += w * p.volcanic;
+            c.probe.crater += w * p.crater;
+            c.probe.glacier += w * p.glacier;
+            c.probe.badlands += w * p.badlands;
+            c.probe.moraine += w * p.moraine;
+            c.probe.meadow += w * p.meadow;
+            c.probe.bare += w * p.bare;
+            c.probe.scrub += w * p.scrub;
+            c.probe.talus += w * p.talus;
+            c.probe.fracturedRock += w * p.fracturedRock;
+            c.probe.foldRidge += w * p.foldRidge;
+            c.probe.foldDip += w * p.foldDip;
+        }
+    }
+    c.probe.dominant = dominantLandform(c.probe.weights);
+    auto const env = surfaceEnvironment(mConfig.decoration, c.climate, c.probe.rain);
+    c.climate = env.climate;
+    c.lines = env.lines;
+}
+
+StrataColumn TerrainColumns::strataAt(int x, int z) const {
+    StrataColumn s{};
+    s.wx = mMinX + x;
+    s.wz = mMinZ + z;
+    s.seed = mSeed;
+    auto const regions = sampleSoftVoronoi(s.wx, s.wz, mSeed ^ 0x57A7Au, 1400, 60);
+    auto const strongest = std::max_element(regions.cells.begin(), regions.cells.begin() + regions.count,
+        [](SoftCell const& a, SoftCell const& b) { return a.weight < b.weight; });
+    uint32_t const h = strongest->hash;
+    auto const& c = col(x, z);
+    bool const dry = isDryBiome(c.biome) || c.probe.badlands > 0.35f || c.probe.dominant == Landform::Butte;
+    bool const limestone = c.probe.dominant == Landform::Karst || (h & 3u) == 0;
+    auto const& pool = dry ? mPal.strataDry : limestone ? mPal.strataStone : mPal.shale;
+    if (pool.empty()) return s;
+    for (size_t i = 0; i < s.rock.size(); ++i) {
+        uint32_t const r = noise::rehash(h, static_cast<uint32_t>(i));
+        int const thickness = r % 10 < 3 ? 1 + (r >> 8) % 2 : 4 + (r >> 12) % 6;
+        s.period += thickness;
+        s.rock[i] = pool[(r >> 16) % pool.size()];
+        s.top[i] = static_cast<uint16_t>(s.period);
+    }
+    double const angle = 6.283185307 * noise::hashToUnit(noise::rehash(h, 99));
+    double const dip = 0.02 + 0.10 * noise::hashToUnit(noise::rehash(h, 98));
+    s.phase = dip * (s.wx * std::cos(angle) + s.wz * std::sin(angle))
+            + 5.0 * noise::perlin2D(s.wx / 160.0, s.wz / 160.0, mSeed) - c.probe.foldDip;
+    s.lens = (h & 1u) ? mPal.granite : mPal.diorite;
+    return s;
+}
+
+// 用很宽的南北气候带模拟纬度；中线附近两侧的日照差逐渐消失。
+float TerrainColumns::exposureAt(int x, int z) const {
+    float const latitude = static_cast<float>(std::sin((mMinZ + z) / 14000.0));
+    float const southSlope = static_cast<float>(col(x, z - 1).y - col(x, z + 1).y);
+    return latitude * southSlope / (1.0f + std::abs(southSlope)) - 0.4f * std::abs(latitude);
+}
+
+float TerrainColumns::snowLineAt(int x, int z) const {
+    auto const& c = col(x, z);
+    return c.lines.snow + 10 * exposureAt(x, z) + 9 * c.dither;
+}
+
+float TerrainColumns::rockLineAt(int x, int z) const {
+    auto const& c = col(x, z);
+    return std::min(c.lines.rock + 7 * exposureAt(x, z) + 7 * c.dither, snowLineAt(x, z) - 4);
+}
+
+float TerrainColumns::treeLineAt(int x, int z) const {
+    auto const& c = col(x, z);
+    float const timber = c.lines.trees + 5 * exposureAt(x, z) + 6 * c.dither - 8 * c.probe.pass;
+    return std::min(timber, rockLineAt(x, z) - 4);
+}
+
+bool TerrainColumns::watersideAt(int x, int z) const {
+    int const y = col(x, z).y;
+    for (int dx = -1; dx <= 1; ++dx) {
+        for (int dz = -1; dz <= 1; ++dz) {
+            auto const& n = col(x + dx, z + dz);
+            if (n.water && std::abs(n.waterY - y) <= 3) return true;
+        }
+    }
+    return false;
+}
+
+[[nodiscard]] bool TerrainColumns::isSteepProvince(LandformSurfaceProbe const& probe) {
+    if (probe.nonVanilla < 0.5f) {
+        return false;
+    }
+    switch (probe.dominant) {
+    case Landform::Alpine:
+    case Landform::Karst:
+    case Landform::Plateau:
+    case Landform::Cuesta:
+    case Landform::Folded:
+    case Landform::Butte:
+    case Landform::Volcano:
+    case Landform::Rift:
+        return true;
+    default:
+        return false;
+    }
+}
+
+} // namespace terra_reshape::worldgen::decoration

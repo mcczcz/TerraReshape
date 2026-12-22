@@ -1,20 +1,18 @@
 #include "WorldGen/Overworld/MacroTerrain.h"
+
+#include "WorldGen/Overworld/MacroTerrainInternal.h"
+
 #include "WorldGen/Overworld/Hydrology.h"
 #include "WorldGen/Overworld/RegionalLandmarks.h"
 #include "Core/Noise/Noise.h"
 #include <algorithm>
 #include <cmath>
-#include <iterator>
 
 namespace terra_reshape::worldgen {
 
+using namespace macro;
+
 namespace {
-
-constexpr float kBlocksPerOffset = 128.0f;
-
-// 原版参考高度换算：surfaceY ~= 128 * (1 + offset)。
-[[nodiscard]] constexpr float offsetToY(float offset) noexcept { return (offset + 1.0f) * kBlocksPerOffset; }
-[[nodiscard]] constexpr float yToOffset(float y) noexcept { return y / kBlocksPerOffset - 1.0f; }
 
 // 在单个台地的层面坐标内，对相邻层界做连续插值。
 [[nodiscard]] float terraceJitter(float y, float step, uint64_t seed) noexcept {
@@ -200,7 +198,9 @@ float landformTargetY(LandformCell const& cell, LandformShape const& shape, floa
     }
 }
 
-MacroTerrainEval terrainBeforeRivers(
+} // namespace
+
+MacroTerrainEval macro::terrainBeforeRivers(
     Config const& config,
     int      worldBlockX,
     int      worldBlockZ,
@@ -209,7 +209,7 @@ MacroTerrainEval terrainBeforeRivers(
     float    vanillaFactor,
     float    vanillaJag,
     OverworldNoises3d const* noises,
-    float* gullyCoverage = nullptr
+    float* gullyCoverage
 ) noexcept {
     MacroTerrainEval out{};
     out.vanillaOffset  = vanillaOffset;
@@ -524,124 +524,6 @@ MacroTerrainEval terrainBeforeRivers(
     return out;
 }
 
-float riverCoastGate(Config const& config, float offset) noexcept {
-    return config.overworld.canyonDepth > 0.0f ? noise::smootherstep(-0.62f, -0.55f, offset) : 0.0f;
-}
-
-// 坡向与汇流都取下切前的完整地面，避免河网反向影响自己的选线。
-float baseHeightAt(std::shared_ptr<Config const> const& config, OverworldNoises3d const& noises,
-                   int qx, int qz, uint64_t seed) noexcept {
-    struct Slot { int x{}, z{}; float y{}; bool valid{}; };
-    struct Cache {
-        std::shared_ptr<Config const> config;
-        OverworldNoises3d const* noises{};
-        uint64_t seed{};
-        std::array<Slot, 64 * 64> slots{};
-    };
-    thread_local Cache cache;
-    if (cache.config != config || cache.noises != &noises || cache.seed != seed) {
-        cache.config = config;
-        cache.noises = &noises;
-        cache.seed = seed;
-        cache.slots.fill({});
-    }
-    auto& slot = cache.slots[((static_cast<unsigned>(qx) & 63u) << 6) | (static_cast<unsigned>(qz) & 63u)];
-    if (!slot.valid || slot.x != qx || slot.z != qz) {
-        int const x = qx * 4, z = qz * 4;
-        float const v = vanillaOffsetAt(noises, x, z);
-        auto const base = terrainBeforeRivers(*config, x, z, seed, v, 0.0f, 0.0f, &noises);
-        slot = {qx, qz, offsetToY(base.reshapedOffset), true};
-    }
-    return slot.y;
-}
-
-float gullyHeight(int x, int z, float sx, float sz, uint64_t seed) noexcept {
-    float const steep = noise::smootherstep(0.30f, 0.85f, std::hypot(sx, sz));
-    if (steep <= 0.0f) return 0.0f;
-    float height = 0.0f, amplitude = 9.0f, wavelength = 96.0f;
-    for (int i = 0; i < 3; ++i) {
-        auto const g = noise::gullies2D(static_cast<double>(x) / wavelength, static_cast<double>(z) / wavelength,
-                                        sx, sz, noise::deriveSeed(seed, i));
-        height += amplitude * g.value;
-        sx += 0.5f * amplitude * g.dx / wavelength;
-        sz += 0.5f * amplitude * g.dz / wavelength;
-        amplitude *= 0.45f;
-        wavelength *= 0.5f;
-    }
-    return steep * height;
-}
-
-} // namespace
-
-MacroTerrainEval drainageTerrain(Config const& config, OverworldNoises3d const& noises, int x, int z, uint64_t seed) noexcept {
-    float const offset = vanillaOffsetAt(noises, x, z);
-    return terrainBeforeRivers(config, x, z, seed, offset, 0.0f, 0.0f, &noises);
-}
-
-float drainageSurfaceY(Config const& config, OverworldNoises3d const& noises, int x, int z, uint64_t seed) noexcept {
-    return offsetToY(drainageTerrain(config, noises, x, z, seed).reshapedOffset);
-}
-
-MacroTerrainEval evaluateOverworldMacro(
-    std::shared_ptr<Config const> const& config, int x, int z, uint64_t seed,
-    float vanillaOffset, float vanillaFactor, float vanillaJag, OverworldNoises3d const* noises
-) noexcept {
-    float coverage = 0.0f;
-    auto out = terrainBeforeRivers(*config, x, z, seed, vanillaOffset, vanillaFactor, vanillaJag, noises, &coverage);
-    if (!noises || !config->enabled || !config->overworld.enabled) return out;
-    float const coastGate = riverCoastGate(*config, vanillaOffset);
-    float const baseY = offsetToY(out.reshapedOffset);
-    float surfaceY = baseY;
-    if (coverage > 0.0f) {
-        int const qx = x >> 2, qz = z >> 2;
-        auto const height = [&](int dx, int dz) { return baseHeightAt(config, *noises, qx + dx, qz + dz, seed); };
-        float const sx = (height(2, 0) - height(-2, 0)) / 16.0f;
-        float const sz = (height(0, 2) - height(0, -2)) / 16.0f;
-        surfaceY += coverage * gullyHeight(x, z, sx, sz, noise::deriveSeed(seed, 0xA45u));
-    }
-    RiverColumn river{surfaceY, 0};
-    if (coastGate > 0) {
-        river = carveRiverNetwork(config, *noises, x, z, seed, surfaceY, coastGate);
-        surfaceY = river.surfaceY;
-        out.gates.riverKeep = 1 - river.center;
-        out.biome.river = river.influence;
-        out.biome.oxbow = river.oxbow;
-        out.biome.terrace = river.terrace;
-        out.biome.river = std::max(out.biome.river, river.channel);
-    }
-    // 河床和湖盆共用河口。只收紧两侧堤岸，给入湖支流和溢流口留出缺口。
-    auto const lake = lakeAt(config, *noises, x, z, seed);
-    if (lake.level) {
-        out.biome.lakeShore = lake.nearShore;
-        if (lake.nearShore) out.biome.lakeKind = lake.kind;
-        if (lake.wet()) out.biome.waterY = static_cast<float>(lake.level);
-        float const shore = lake.interior ? lake.bedY : std::max(surfaceY, lake.level + 2.0f);
-        float const passage = lake.connected ? river.channel * noise::smoothstep(0.68f, 0.94f, lake.distance) : 0;
-        float const target = noise::lerp(shore, std::min(shore, surfaceY), passage);
-        surfaceY = noise::lerp(surfaceY, target, lake.bank);
-        out.gates.lakeKeep = 1 - lake.bank;
-    }
-    if (surfaceY != baseY) out.reshapedOffset = yToOffset(surfaceY);
-    float const keep = std::min(out.gates.riverKeep, 1 - river.terrace) * out.gates.lakeKeep;
-    if (keep < 1) {
-        out.reshapedJag *= keep;
-        out.reshapedFactor = noise::lerp(std::max(out.reshapedFactor, 640.0f), out.reshapedFactor, keep);
-        out.sculpt.shattered *= keep;
-        out.sculpt.spires *= keep;
-        out.sculpt.cuestaArch *= keep;
-        out.sculpt.seaArch *= keep;
-        out.sculpt.karstRise *= keep;
-        out.sculpt.strataWall *= keep;
-        out.sculpt.surfErosion *= keep;
-        out.sculpt.gorgeWall *= keep;
-        out.sculpt.warpWall *= keep;
-        out.sculpt.plain *= keep;
-        out.sculpt.faultFloor *= keep;
-        out.sculpt.sinkholeFloor *= keep;
-    }
-    return out;
-}
-
 LandformSurfaceProbe probeLandformSurface(
     Config const& config, int worldBlockX, int worldBlockZ, uint64_t worldSeed, float vanillaOffset, OverworldNoises3d const* noises
 ) noexcept {
@@ -751,150 +633,6 @@ int estimatePreliminarySurfaceY(float offset, float factor, int minY, int maxY) 
         }
     }
     return minY;
-}
-
-bool applyTerrainPreset(Config& config, std::string_view presetName) {
-    // 各预设以 grand 为基准，只列出不同的参数。
-    static constexpr TerrainPreset presets[] = {
-        kGrandTerrainPreset,
-        {
-            .name = "vanilla_plus",
-            .overworld = {
-                .elevationAmplitude = 0.03f,
-                .viewReliefBlocks   = 42.0f,
-                .jaggednessBoost    = 0.03f,
-                .mountainFactor     = 0.92f,
-                .canyonDepth        = 0.06f,
-                .peakHeight         = 307,
-                .oceanProtectionMax = -0.42f,
-            },
-            .landforms = {
-                .provinceSize   = 2200,
-                .blendWidth     = 400,
-                .vanillaWeight  = 14.0f,
-                .plateauWeight  = 1.0f,
-                .alpineWeight   = 1.5f,
-                .karstWeight    = 0.5f,
-                .basinWeight    = 0.5f,
-                .cuestaWeight   = 0.8f,
-                .foldedWeight   = 0.6f,
-                .volcanoWeight  = 0.2f,
-                .butteWeight    = 0.6f,
-                .riftWeight     = 0.4f,
-                .cellVariation  = 0.3f,
-                .hillsAmplitude = 0.10f,
-                .plateauHeight  = 0.20f,
-                .plateauStep    = 16,
-                .alpineHeight   = 0.70f,
-                .karstHeight    = 0.28f,
-                .karstSpacing   = 72,
-                .basinDepth     = 0.10f,
-                .cuestaHeight   = 0.15f,
-                .foldedHeight   = 0.20f,
-                .volcanoHeight  = 0.55f,
-                .volcanoSpacing = 1000,
-                .butteHeight    = 0.20f,
-                .butteSpacing   = 260,
-            },
-            .coast = {
-                .vanillaWeight  = 3.0f,
-                .cliffWeight    = 1.0f,
-                .stackWeight    = 0.6f,
-                .fjordWeight    = 0.4f,
-                .duneWeight     = 0.55f,
-                .spitWeight     = 0.30f,
-                .platformWeight = 0.35f,
-                .cliffHeight    = 0.10f,
-                .stackHeight    = 0.14f,
-                .stackSpacing   = 80,
-                .fjordFloorY    = 46,
-            },
-            .caves  = {.cavernStrength = 0.20f, .fissureStrength = 0.15f},
-            .nether = {.hallOpenness = 0.18f, .pillarStrength = 0.15f},
-            .end    = {.outerIslandBoost = 0.20f, .verticalLayering = 0.15f},
-        },
-        {
-            .name = "extreme",
-            .overworld = {
-                .continentScale     = 1.3f,
-                .elevationAmplitude = 0.08f,
-                .viewReliefBlocks   = 60.0f,
-                .jaggednessBoost    = 0.14f,
-                .mountainFactor     = 0.72f,
-                .canyonDepth        = 0.22f,
-                .peakHeight         = 315,
-            },
-            .landforms = {
-                .provinceSize   = 3200,
-                .blendWidth     = 420,
-                .vanillaWeight  = 1.0f,
-                .hillsWeight    = 2.0f,
-                .plateauWeight  = 2.5f,
-                .alpineWeight   = 3.0f,
-                .karstWeight    = 1.5f,
-                .cuestaWeight   = 1.5f,
-                .foldedWeight   = 1.5f,
-                .volcanoWeight  = 1.0f,
-                .butteWeight    = 1.2f,
-                .riftWeight     = 1.1f,
-                .cellVariation  = 0.55f,
-                .hillsAmplitude = 0.20f,
-                .plateauHeight  = 0.42f,
-                .plateauStep    = 22,
-                .alpineHeight   = 1.35f,
-                .karstHeight    = 0.65f,
-                .karstSpacing   = 88,
-                .basinDepth     = 0.18f,
-                .cuestaHeight   = 0.30f,
-                .foldedHeight   = 0.42f,
-                .volcanoHeight  = 1.10f,
-                .volcanoSpacing = 800,
-                .butteHeight    = 0.42f,
-                .butteSpacing   = 220,
-            },
-            .coast = {
-                .regionSize     = 1000,
-                .vanillaWeight  = 0.8f,
-                .cliffWeight    = 2.0f,
-                .stackWeight    = 1.4f,
-                .fjordWeight    = 1.2f,
-                .duneWeight     = 1.0f,
-                .spitWeight     = 0.70f,
-                .platformWeight = 0.85f,
-                .cliffHeight    = 0.22f,
-                .stackHeight    = 0.28f,
-                .stackSpacing   = 64,
-                .fjordFloorY    = 30,
-            },
-            .caves  = {.cavernStrength = 0.50f, .fissureStrength = 0.40f},
-            .nether = {.hallOpenness = 0.45f, .pillarStrength = 0.40f},
-            .end    = {.outerIslandBoost = 0.55f, .verticalLayering = 0.48f},
-        },
-    };
-
-    auto const* preset = std::ranges::find(presets, presetName, &TerrainPreset::name);
-    if (preset == std::end(presets)) {
-        return false;
-    }
-
-    auto overworld = preset->overworld;
-    overworld.enabled           = config.overworld.enabled;
-    overworld.villages          = config.overworld.villages;
-    overworld.volumetricTerrain = config.overworld.volumetricTerrain;
-
-    config.preset    = preset->name;
-    config.overworld = overworld;
-    config.landforms = preset->landforms;
-    config.coast     = preset->coast;
-    config.ocean     = preset->ocean;
-
-    config.caves.cavernStrength   = preset->caves.cavernStrength;
-    config.caves.fissureStrength  = preset->caves.fissureStrength;
-    config.nether.hallOpenness    = preset->nether.hallOpenness;
-    config.nether.pillarStrength  = preset->nether.pillarStrength;
-    config.end.outerIslandBoost   = preset->end.outerIslandBoost;
-    config.end.verticalLayering   = preset->end.verticalLayering;
-    return true;
 }
 
 } // namespace terra_reshape::worldgen

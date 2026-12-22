@@ -1,0 +1,506 @@
+#include "WorldGen/Decoration/SurfacePainter.h"
+
+#include "WorldGen/Decoration/TerrainColumns.h"
+
+#include "WorldGen/Overworld/Hydrology.h"
+#include "WorldGen/Overworld/TerrainVolume.h"
+#include "mc/world/level/ChunkBlockPos.h"
+#include "mc/world/level/biome/Biome.h"
+#include "mc/world/level/chunk/LevelChunk.h"
+
+#include <algorithm>
+#include <cmath>
+#include <initializer_list>
+
+namespace terra_reshape::worldgen::decoration {
+
+namespace {
+
+class SurfacePainter : private TerrainColumns {
+public:
+    SurfacePainter(LevelChunk& chunk, TerrainVolume const& volume, core::GeneratorBinding binding,
+                   std::shared_ptr<Config const> const& config, bool paintRiverBars)
+    : TerrainColumns(chunk, binding.seed, binding.noises, config), mVolume(volume) {
+        if (paintRiverBars && mNoises) {
+            for (int i = 0; i < 5; ++i)
+                for (int j = 0; j < 5; ++j)
+                    mPointBars[i][j] = riverStageAt(config, *mNoises, mMinX + 4 * i, mMinZ + 4 * j, mSeed).pointBar;
+        }
+    }
+
+    void run() {
+        if (!mPal.air) return;
+        sampleColumns([&](int x, int z, ColumnInfo& c) {
+            c.canopy = mVolume.top(x, z, mPal.air);
+            c.y = c.canopy;
+            if (c.y < mVolume.bottom) return;
+            auto const* top = &blockAt(x, c.y, z);
+            c.water = top == mPal.water || top->getTypeName() == "minecraft:flowing_water";
+            c.waterY = c.y;
+            c.liquid = c.water || top == mPal.lava;
+            while (c.y > mVolume.bottom && (isSnowLayer(x, c.y, z) ||
+                   (c.water && (mVolume.at(x, c.y, z) == mPal.water || mVolume.at(x, c.y, z) == mPal.flowing)))) --c.y;
+            c.valid = mPal.ground.contains(blockAt(x, c.y, z));
+        });
+        // 以边界上的实测高度为锚点，边界两侧共用世界坐标下的塑形高差。
+        for (int x = -1; x <= 16; ++x) {
+            for (int z = -1; z <= 16; ++z) {
+                int const cx = std::clamp(x, 0, 15), cz = std::clamp(z, 0, 15);
+                if (cx == x && cz == z) continue;
+                auto& edge = mCols[idx(x, z)];
+                edge = col(cx, cz);
+                if (mNoises) edge.y += static_cast<int>(std::lround(shapedY(x, z) - shapedY(cx, cz)));
+            }
+        }
+        carveExposedCliffs();
+        for (int x = 0; x < 16; ++x)
+            for (int z = 0; z < 16; ++z) decorateColumn(x, z);
+    }
+
+private:
+    TerrainVolume const& mVolume;
+    std::array<std::array<float, 5>, 5> mPointBars{};
+    Block const& blockAt(int x, int y, int z) const { return *mVolume.at(x, y, z); }
+    bool isSnowLayer(int x, int y, int z) const {
+        return mPal.snowLayers[0] && &blockAt(x, y, z).getBlockType() == &mPal.snowLayers[0]->getBlockType();
+    }
+    void set(int x, int y, int z, Block const& block) { mVolume.at(x, y, z) = &block; }
+
+    void carveExposedCliffs() {
+        for (int x = 0; x < 16; ++x) {
+            for (int z = 0; z < 16; ++z) {
+                auto const& c = col(x, z);
+                if (!c.valid || c.liquid) continue;
+                int low = c.y;
+                for (auto const& d : directions) {
+                    auto const& neighbor = col(x + d[0], z + d[1]);
+                    low = std::min(low, neighbor.water ? neighbor.waterY : neighbor.y);
+                }
+                if (c.y - low < 4) continue;
+                double const wx = mMinX + x, wz = mMinZ + z;
+                for (int y = std::max(mVolume.bottom, low + 1); y < c.y - 1; ++y) {
+                    if (!mPal.rock.contains(blockAt(x, y, z))) continue;
+                    float const n = noise::perlin3D(wx / 6.0, y / 3.0, wz / 6.0, mSeed)
+                                  + 0.5f * noise::perlin3D(wx / 2.5, y / 1.5, wz / 2.5, mSeed ^ 1);
+                    // 破碎区的节理沿岩面跨数格延伸，再以逐块噪声打掉棱角，不把整层挖空。
+                    float const joint = c.probe.fracturedRock * noise::smoothstep(0.50f, 0.90f,
+                        static_cast<float>(std::cos(y * 0.74 + wx * 0.18 + wz * 0.11)));
+                    if (n > 0.45f - 0.24f * joint) set(x, y, z, *mPal.air);
+                }
+            }
+        }
+    }
+
+    float shapedY(int x, int z) const {
+        int const wx = mMinX + x, wz = mMinZ + z;
+        int const qx = wx >> 2, qz = wz >> 2;
+        float const fx = (wx & 3) * 0.25f, fz = (wz & 3) * 0.25f;
+        auto at = [&](int dx, int dz) {
+            return 128.0f * (1.0f + probeBiomeTerrain(mConfigPtr, qx + dx, qz + dz, mSeed, *mNoises).offset);
+        };
+        return noise::lerp(noise::lerp(at(0, 0), at(1, 0), fx), noise::lerp(at(0, 1), at(1, 1), fx), fz);
+    }
+
+    void paint(int x, int y, int z, int depth, Block const* block, std::initializer_list<BlockSet const*> allowed) {
+        if (!block) return;
+        for (int yy = y; yy > y - depth && yy >= mVolume.bottom; --yy) {
+            if (std::ranges::any_of(allowed, [&](BlockSet const* set) { return set->contains(blockAt(x, yy, z)); }))
+                mVolume.at(x, yy, z) = block;
+        }
+    }
+
+    void paintStrata(int x, int z, int top, int bottom) {
+        auto const strata = strataAt(x, z);
+        for (int yy = top; yy >= bottom; --yy) {
+            auto const& current = blockAt(x, yy, z);
+            if (!mPal.rock.contains(current) && !mPal.soil.contains(current) && !mPal.sand.contains(current)) continue;
+            if (auto layer = strata.at(yy)) set(x, yy, z, *layer);
+        }
+    }
+
+    bool paintBiomeSurface(int x, int z, float slope, float patch) {
+        auto const& c = col(x, z);
+        auto const y = c.y;
+        auto const& p = mPal;
+        Block const* cap = nullptr;
+        bool pool = false;
+        auto const& sediment = c.probe.deposits;
+        if (!c.liquid && mConfig.decoration.volcanicSurface && c.probe.crater < 0.1f
+            && sediment.ash > 0.46f + 0.40f * patch && sediment.lavaFlow < 0.24f
+            && (c.kind == Kind::VolcanicFoothills || c.kind == Kind::LavaField || c.kind == Kind::Original)) {
+            auto const* ash = slope < 1.2f && patch > -0.13f && p.ash ? p.ash : p.tuff;
+            paint(x, y, z, 2, ash, {&p.soil, &p.rock, &p.sand});
+            return true;
+        }
+        bool const alpine = c.kind == Kind::AlpineMeadow || c.kind == Kind::AlpineScree
+                         || c.kind == Kind::AlpineCrags || c.kind == Kind::Treeline;
+        if (alpine && !c.liquid && slope < 1.5f && y + 1 < mVolume.end && blockAt(x, y + 1, z).isAir()) {
+            // 阴坡凹地先积雪；接近雪线先出现残雪斑，越过雪线后才连片增厚。
+            float const drift = y - snowLineAt(x, z) - 15 * patch - 3 * exposureAt(x, z);
+            if (drift > -4) {
+                int const layer = std::clamp(static_cast<int>((drift + 4) / 3), 0, 6);
+                if (auto* snow = p.snowLayers[layer]) set(x, y + 1, z, *snow);
+            }
+        }
+        switch (c.kind) {
+        case Kind::AlpineMeadow:
+            cap = y > rockLineAt(x, z) + 12 * patch && slope > 0.55f ? p.gravel : p.grassBlock;
+            pool = !c.liquid && y < snowLineAt(x, z) - 16 && (c.probe.deposits.braid > 0.25f
+                || (slope < 0.4f && std::abs(noiseAt(x, z, 70, 0xD395u)) < 0.018f));
+            break;
+        case Kind::Treeline:
+            cap = slope > 2 ? p.andesite : y >= treeLineAt(x, z) + 8 * patch ? p.grassBlock
+                : patch > 0 ? p.podzol : p.coarseDirt;
+            break;
+        case Kind::AlpineScree:
+            if (curvature(x, z) < -1 && patch < -0.18f) cap = p.moss;
+            break; // 其余位置保留行为包的碎石渐变。
+        case Kind::AlpineCrags:
+            cap = (y + static_cast<int>(patch * 9)) % 11 < 2 ? p.calcite : p.stone;
+            break;
+        case Kind::Glacier:
+            cap = patch < -0.23f ? p.blueIce : p.packedIce;
+            if (!c.liquid && patch > -0.05f && p.snowLayers[1] && y + 1 < mVolume.end && blockAt(x, y + 1, z).isAir())
+                set(x, y + 1, z, *p.snowLayers[1]);
+            break;
+        case Kind::Alpine:
+            if (c.probe.glacier > 0.06f && c.probe.glacier < 0.24f && slope < 1.2f) {
+                cap = patch > 0.1f ? p.cobble : p.gravel;
+                pool = patch < -0.28f;
+                break;
+            }
+            return false;
+        case Kind::CirqueTarn: cap = c.water && patch < 0 ? p.clay : p.gravel; break;
+        case Kind::FoldedVale: case Kind::Floodplain:
+            cap = c.water ? p.clay : p.grassBlock;
+            if (!c.water) paint(x, y - 1, z, 2, patch > 0 ? p.duneSand : p.clay, {&p.soil, &p.rock});
+            break;
+        case Kind::DrumlinPasture: cap = p.grassBlock; pool = patch < -0.4f; break;
+        case Kind::BrokenHills:
+            cap = slope > 1.2f ? p.andesite : (patch < 0.1f && c.probe.meadow < 0.5f ? p.coarseDirt : p.grassBlock);
+            break;
+        case Kind::Tepui: cap = patch > 0.05f ? p.grassBlock : p.moss; pool = patch < -0.30f; break;
+        case Kind::BadlandsGully:
+            if (!c.liquid && sediment.wash > 0.18f) {
+                cap = patch < 0 ? p.gravel : p.redSand;
+            } else if (mConfig.decoration.strataBands && c.probe.talus > 0.12f && slope > 1) {
+                paintStrata(x, z, y, std::max(mVolume.bottom, lowestNeighbor(x, z) + 1));
+            }
+            break;
+        case Kind::Butte: return true;
+        case Kind::DolineMeadow:
+            cap = slope > 2 ? p.stone : patch < -0.12f ? p.clay : p.moss;
+            pool = patch < -0.26f; break;
+        case Kind::StoneForest: cap = slope > 1.2f || patch > 0.17f ? p.stone : patch < 0 ? p.grassBlock : p.coarseDirt; break;
+        case Kind::SaltFlat: {
+            auto const cells = noise::worley2D((mMinX + x) / 7.0, (mMinZ + z) / 7.0, mSeed);
+            cap = cells.edge() < 0.1f ? p.smoothSandstone : p.calcite;
+            if (c.probe.deposits.playa < 0.25f) cap = p.coarseDirt;
+            pool = patch < -0.38f;
+            break;
+        }
+        case Kind::MoraineLakes: cap = c.water || slope > 1.0f ? (patch < 0 ? p.gravel : p.cobble) : p.grassBlock; break;
+        case Kind::Caldera:
+            if (mConfig.decoration.volcanicSurface && c.probe.crater > 0.55f && lowestNeighbor(x,z) >= y && p.lava)
+                set(x,y,z,*p.lava);
+            return true;
+        case Kind::VolcanicFoothills:
+            cap = c.probe.deposits.lavaFlow > 0.26f ? p.basalt : p.grassBlock;
+            if (cap == p.grassBlock) paint(x, y - 1, z, 4, p.dirt, {&p.rock, &p.soil});
+            break;
+        case Kind::LavaField: {
+            auto const seam = noiseAt(x, z, 52.0, 0xD391u);
+            auto const flow = std::sin((mMinX + x) * 0.24 + 6 * seam + (mMinZ + z) * 0.08);
+            cap = flow > 0.95 ? p.magma : flow < -0.2 ? p.blackstone : p.basalt;
+            // 浅层熔岩管沿同一条曲线穿过区块；局部薄顶塌开成天窗。
+            if (mConfig.caves.enabled && std::abs(seam) < 0.055f && y > mVolume.bottom + 8) {
+                int const roof = patch < -0.23f ? 0 : 3;
+                for (int dy = 6; dy >= roof; --dy)
+                    if (p.ground.contains(blockAt(x, y - dy, z))) set(x, y - dy, z, *p.air);
+                if (roof == 0) return true;
+            }
+            break;
+        }
+        case Kind::InselbergSavanna: cap = slope > 1 ? (patch < 0 ? p.granite : p.smoothStone) : p.grassBlock; break;
+        case Kind::RiftLake:
+            cap = c.water && patch < -0.32f ? p.magma : slope > 1.2f ? p.stone : patch > 0 ? p.duneSand : p.coarseDirt;
+            if (cap == p.magma && c.water && p.bubbleDown) {
+                for (int by = y + 1; by <= c.waterY && &blockAt(x, by, z) == p.water; ++by)
+                    set(x, by, z, *p.bubbleDown);
+            }
+            pool = patch < -0.35f; break;
+        case Kind::SeaCliffs: cap = slope < 1.2f ? p.grassBlock : (patch < -.18f ? p.calcite : p.tuff); break;
+        case Kind::Fjord: cap = slope > 1.2f ? p.stone : y < 66 ? p.gravel : p.podzol; break;
+        case Kind::DuneCoast: cap = patch < -0.26f && y < 67 ? p.coarseDirt : p.duneSand; pool = y < 65 && patch < -.35f; break;
+        case Kind::SaltMarsh: case Kind::OxbowWetland: cap = c.water ? p.clay : patch > 0.1f ? p.grassBlock : p.mud; break;
+        case Kind::RockyShore: cap = patch < 0 ? p.stone : p.andesite; pool = y < 67 && patch < -0.12f; break;
+        case Kind::Atoll: cap = c.water && c.waterY - y < 12 && patch > 0.13f
+                ? pickFrom(p.corals, hashAt(x, y, z, 0xD392u)) : p.duneSand; break;
+        case Kind::VolcanicIsle: cap = y < 69 ? (y <= 65 && patch > .30f ? p.obsidian : patch < -.1f ? p.basalt : p.gravel)
+                : y > 92 ? (patch < 0 ? p.tuff : p.basalt) : p.grassBlock; break;
+        case Kind::AbyssalTrench:
+            cap = slope > 1.2f ? p.deepslate : patch < 0 ? p.clay : p.gravel;
+
+            break;
+        default: return false;
+        }
+        if (pool && !c.liquid && lowestNeighbor(x, z) >= y && mPal.water && slope < 0.8f) {
+            set(x, y, z, *p.water);
+        } else if (cap) {
+            paint(x, y, z, 1, cap, {&p.ground});
+        }
+        return true;
+    }
+
+    void decorateCavernFloor(int x, int z, int surfaceY) {
+        auto const& p = mPal;
+        if (!mConfig.caves.enabled || !p.water || !p.clay) return;
+        auto const& c = col(x, z);
+        if (c.probe.weights[static_cast<size_t>(Landform::Karst)] < 0.25f) return;
+        int const lo = std::max(mVolume.bottom + 2, mConfig.caves.bedrockFloorY + 1);
+        int const hi = std::min({surfaceY - 24, 51, mVolume.end - 2});
+        float const channel = noiseAt(x, z, 48, 0xD39Bu);
+        auto const cluster = noiseAt(x, z, 12, 0xD39Cu);
+        for (int y = lo; y <= hi; ++y) {
+            if (!p.rock.contains(blockAt(x, y, z))) continue;
+            bool const floor = blockAt(x, y + 1, z).isAir();
+            if (!floor && !blockAt(x, y - 1, z).isAir()) continue;
+            int const airY = floor ? y + 1 : y - 1;
+            auto const& biome = mChunk.getBiome({static_cast<uchar>(x),
+                ::ChunkLocalHeight{static_cast<short>(airY - mMinY)}, static_cast<uchar>(z)});
+            if (customBiome(biome.mHash->getString()) != Kind::KarstCavern) continue;
+            uint32_t const roll = hashAt(x, y, z, 0xD39Du);
+            if (floor && std::abs(channel) < 0.08f && p.rock.contains(blockAt(x, y - 1, z))) {
+                bool const dam = (y + static_cast<int>(cluster * 12)) % 7 == 0;
+                set(x, y - 1, z, *p.clay);
+                set(x, y, z, dam && p.calcite ? *p.calcite : *p.water);
+            } else if (cluster > 0.24f && p.dripstone) {
+                int const step = floor ? 1 : -1;
+                int const length = 1 + static_cast<int>((cluster - 0.24f) * 13);
+                int placed = 0;
+                for (int i = 1; i <= length; ++i) {
+                    int const tip = y + step * i;
+                    if (tip <= mVolume.bottom || tip >= mVolume.end || !blockAt(x, tip, z).isAir()) break;
+                    set(x, tip, z, *p.dripstone);
+                    ++placed;
+                }
+                y += placed;
+            } else if (!floor && roll % 41 == 0 && p.berryVine) {
+                set(x, airY, z, *p.berryVine);
+            } else if (floor && roll % 29 == 0 && p.lichen) {
+                set(x, airY, z, *p.lichen);
+            }
+        }
+    }
+
+    void decorateColumn(int x, int z) {
+        auto const& dcfg = mConfig.decoration;
+        ColumnInfo const& c = mCols[idx(x, z)];
+        if (!c.valid) {
+            return;
+        }
+        int const y      = c.y;
+        int const minNeighbor = lowestNeighbor(x, z);
+        int const drop = y - minNeighbor;
+        float const slope = sobelSlope(x, z);
+        float const k = curvature(x, z);
+        float const altitude = y + 6.0f * c.dither;
+
+        auto const& ground   = blockAt(x, y, z);
+        bool const  isSnow   = mPal.snow && &ground.getBlockType() == &mPal.snow->getBlockType();
+        bool const  isSoil   = mPal.soil.contains(ground) && !isSnow;
+        bool const  isSand   = mPal.sand.contains(ground);
+        auto const& probe    = c.probe;
+        bool const  dry      = isDryBiome(c.biome);
+        auto const& sediment = probe.deposits;
+        float const patch = noiseAt(x, z, 22.0, 0xD304u);
+        decorateCavernFloor(x, z, y);
+        if (paintBiomeSurface(x, z, slope, patch)) return;
+        if (c.liquid) {
+            if (c.water && (c.canopy > kSeaLevel || c.biome.find("river") != c.biome.npos)) {
+                auto const* bed = (slope > 1.5f || patch > 0.09f) ? mPal.gravel
+                    : (c.climate.wet > 0.5f ? mPal.mud : mPal.dirt);
+                paint(x, y, z, 2, bed, {&mPal.soil, &mPal.rock, &mPal.sand});
+            }
+            return;
+        }
+        int const i = x / 4, j = z / 4;
+        float const fx = (x % 4) * 0.25f, fz = (z % 4) * 0.25f;
+        float const bar = noise::lerp(noise::lerp(mPointBars[i][j], mPointBars[i + 1][j], fx),
+                                      noise::lerp(mPointBars[i][j + 1], mPointBars[i + 1][j + 1], fx), fz);
+        if (bar > 0.32f && slope <= 2 && !isSnow) {
+            paint(x, y, z, 2, patch > 0.04f ? mPal.gravel : mPal.duneSand, {&mPal.soil, &mPal.rock, &mPal.sand});
+            return;
+        }
+        if (sediment.spring > 0.22f || sediment.braid > 0.36f) {
+            bool const spring = sediment.spring > 0.22f;
+            bool const wet = spring ? sediment.spring > 0.67f : sediment.braid > 0.51f;
+            if (wet && mPal.water && minNeighbor >= y
+                && y > mVolume.bottom && mPal.ground.contains(blockAt(x, y - 1, z))) {
+                set(x, y, z, *mPal.water);
+            } else {
+                auto const* material = spring ? (patch > 0.02f ? mPal.calcite : mPal.mud) : mPal.gravel;
+                paint(x, y, z, 2, material, {&mPal.soil, &mPal.rock, &mPal.sand});
+                float const joint = noiseAt(x, z, 4.5, 0xD359u);
+                if (spring && !wet && joint > 0.28f && mPal.basalt && slope <= 2) {
+                    int const height = 1 + static_cast<int>((joint - 0.28f) * 8);
+                    for (int dy = 1; dy <= height && y + dy < mVolume.end && blockAt(x, y + dy, z).isAir(); ++dy)
+                        set(x, y + dy, z, *mPal.basalt);
+                }
+            }
+            return;
+        }
+        if (probe.shorePlatform > 0.40f && altitude < kSeaLevel + 9) {
+            paint(x, y, z, 2, patch > 0.18f ? mPal.gravel : mPal.andesite, {&mPal.soil, &mPal.rock, &mPal.sand});
+            return;
+        }
+        if (probe.duneCoast > 0.25f && altitude < kSeaLevel + 12 && slope <= 2 && !isSnow) {
+            paint(x, y, z, 2, mPal.duneSand, {&mPal.soil, &mPal.rock, &mPal.sand});
+            return;
+        }
+
+        if (probe.cove > 0.4f && altitude >= kSeaLevel - 1 && altitude <= kSeaLevel + 4 && slope <= 2 && !isSnow) {
+            auto const* sediment = noiseAt(x, z, 32.0, 0xDEC1020u) > 0.12f ? mPal.gravel : mPal.duneSand;
+            paint(x, y, z, 2, sediment, {&mPal.soil, &mPal.rock, &mPal.sand});
+            return;
+        }
+        if (probe.glacier > 0.32f && y >= snowLineAt(x, z) && mPal.packedIce) {
+            bool const core = probe.glacier > 0.65f && noiseAt(x, z, 21.0, 0xDEC1010u) > -0.1f;
+            paint(x, y, z, core ? 3 : 2, core && mPal.blueIce ? mPal.blueIce : mPal.packedIce,
+                  {&mPal.soil, &mPal.rock, &mPal.sand, &mPal.frozen});
+            return;
+        }
+        if (slope <= 2 && !isSnow && watersideAt(x, z)) {
+            auto const* bed = slope >= 2 ? (patch > 0.12f ? mPal.cobble : mPal.gravel)
+                            : (patch > 0.16f ? mPal.clay : (c.climate.wet > 0.55f ? mPal.mud : mPal.duneSand));
+            paint(x, y, z, 2, bed, {&mPal.soil, &mPal.rock, &mPal.sand});
+            return;
+        }
+        if (sediment.playa > 0.32f || sediment.wash > 0.30f) {
+            auto const* bed = sediment.wash > 0.30f ? mPal.gravel : (patch < -0.10f ? mPal.clay : mPal.saltCrust);
+            paint(x, y, z, 2, bed, {&mPal.soil, &mPal.rock, &mPal.sand});
+            return;
+        }
+        if (sediment.fan > 0.34f && slope <= 2 && patch > -0.12f) {
+            paint(x, y, z, 2, patch > 0.18f ? mPal.gravel : mPal.coarseDirt, {&mPal.soil, &mPal.rock, &mPal.sand});
+            return;
+        }
+        if (dcfg.strataBands && probe.badlands > 0.45f && !mPal.strataDry.empty()) {
+            paintStrata(x, z, y, std::clamp(minNeighbor + 1, std::max(mVolume.bottom, y - 40), y));
+            return;
+        }
+
+        // 1. 火山：锥体铺玄武岩、黑石、凝灰岩，火口中心积熔岩湖，火口内壁为岩浆块。
+        if (dcfg.volcanicSurface && probe.volcanic > 0.3f) {
+            if (probe.crater > 0.55f && mPal.lava && minNeighbor >= y) {
+                set(x, y, z, *mPal.lava);
+                return;
+            }
+            if (probe.crater > 0.3f && mPal.magma) {
+                paint(x, y, z, 1, mPal.magma, {&mPal.soil, &mPal.rock, &mPal.sand});
+                return;
+            }
+            float const n = noiseAt(x, z, 9.0, 0xDEC0005ull);
+            if (sediment.lavaFlow > 0.34f) {
+                auto const* flow = hashAt(x, y, z, 0xD346u) % 103 == 0 ? mPal.magma : (n > 0.12f ? mPal.obsidian : mPal.basalt);
+                paint(x, y, z, 2, flow, {&mPal.soil, &mPal.rock, &mPal.sand});
+                return;
+            }
+            if (slope <= 1 && probe.volcanic < 0.87f && patch > -0.18f) {
+                paint(x, y, z, 2, patch > 0.03f && mPal.ash ? mPal.ash : mPal.gravel, {&mPal.soil, &mPal.rock, &mPal.sand});
+                return;
+            }
+            if (probe.volcanic >= 0.5f || n > 0.0f) {
+                paint(x, y, z, 3, pickFrom(mPal.volcanic, static_cast<uint32_t>((n + 1.0f) * 2.0f)), {&mPal.soil, &mPal.rock, &mPal.sand});
+                return;
+            }
+        }
+
+        float const snowY = snowLineAt(x, z);
+        float const rockY = rockLineAt(x, z);
+        bool const reshaped = probe.nonVanilla > 0.5f;
+        bool const folded = probe.dominant == Landform::Folded && probe.foldRidge > 0.27f;
+        if (dcfg.strataBands && (folded || (drop + c.dither * 1.8f >= 4.5f && (reshaped || isRockyBiome(c.biome))))) {
+            paintStrata(x, z, y, std::clamp(minNeighbor + 1, std::max(mVolume.bottom, y - 40), y));
+            return;
+        }
+        if (y >= snowY - 4.0f) {
+            float const wind = slope + 2.0f * exposureAt(x, z) + 2.5f * patch;
+            bool const drift = k < -1.2f;
+            if (wind >= 3.0f && !drift) {
+                auto rock = patch < -0.12f ? mPal.packedIce : (patch > 0.14f ? mPal.calcite : mPal.stone);
+                paint(x, y, z, 2, rock, {&mPal.soil, &mPal.rock, &mPal.frozen});
+                if (y + 1 < mVolume.end && isSnowLayer(x, y + 1, z)) set(x, y + 1, z, *mPal.air);
+            } else if (y + 1 < mVolume.end && (blockAt(x, y + 1, z).isAir() || isSnowLayer(x, y + 1, z))) {
+                int const layers = std::clamp(1 + static_cast<int>((y - snowY + 4.0f) * 0.55f - wind), 1, 7);
+                if (isSnow && y < snowY + 9.0f) set(x, y, z, *mPal.stone);
+                if (auto snow = mPal.snowLayers[std::min(7, layers + (drift ? 2 : 0)) - 1]) set(x, y + 1, z, *snow);
+            }
+            return;
+        }
+        // 3. 海崖顶上的沙滩群系：沙子换成草皮与泥土，陡处直接露岩。
+        if (isSand && altitude >= kSeaLevel + 6 && c.biome.find("beach") != std::string_view::npos) {
+            if (slope >= 3) {
+                paint(x, y, z, 3, mPal.stone, {&mPal.sand});
+            } else {
+                paint(x, y, z, 1, mPal.grassBlock, {&mPal.sand});
+                paint(x, y - 1, z, 2, mPal.dirt, {&mPal.sand});
+            }
+            return;
+        }
+
+
+        if (probe.dominant == Landform::Karst && (slope >= 2 || patch > 0.12f)) {
+            auto const* block = slope <= 1 ? mPal.moss : (patch > 0.0f ? mPal.calcite : mPal.diorite);
+            paint(x, y, z, 2, block, {&mPal.soil, &mPal.rock});
+            return;
+        }
+        if (probe.dominant == Landform::Basin && slope <= 1 && isSoil && c.climate.hotDry < 0.4f) {
+            auto const* bed = patch > 0.18f ? mPal.clay : mPal.mud;
+            paint(x, y, z, 2, bed, {&mPal.soil});
+            return;
+        }
+        if (probe.dominant == Landform::Plateau && isSoil && slope <= 2 && std::abs(patch) > 0.15f) {
+            paint(x, y, z, 1, patch > 0.0f ? mPal.coarseDirt : mPal.podzol, {&mPal.soil});
+            return;
+        }
+        float const rock = noise::smoothstep(0.55f, 1.8f, slope) * (std::clamp(dcfg.hillsideRockChance, 0, 100) / 14.0f)
+                         + 0.8f * noise::smoothstep(rockY - 24.0f, rockY + 8.0f, altitude)
+                         + 0.35f * noise::clamp01(k / 2.0f) - 0.30f * noise::clamp01(-k / 2.0f)
+                         + 0.5f * probe.bare - 0.35f * c.climate.wet + 0.45f * probe.talus
+                         + 0.22f * noiseAt(x, z, 28.0, 0xD380u) + 0.10f * noiseAt(x, z, 7.0, 0xD381u);
+        float const jitter = (hashAt(x, y, z, 0xD382u) & 255u) / 255.0f - 0.5f;
+        int const tier = std::clamp(static_cast<int>(std::floor(rock * 6.0f + 0.6f * jitter)), 0, 6);
+        std::array temperate{mPal.grassBlock, mPal.grassBlock, patch < 0 ? mPal.moss : mPal.coarseDirt,
+                             mPal.coarseDirt, mPal.gravel, patch < 0 ? mPal.andesite : mPal.tuff, mPal.stone};
+        std::array arid{mPal.grassBlock, mPal.coarseDirt, mPal.coarseDirt, mPal.redSand, mPal.hardenedClay,
+                        mPal.terracotta, mPal.redSandstone};
+        std::array cold{patch < 0 ? mPal.podzol : mPal.grassBlock, mPal.coarseDirt, mPal.gravel, mPal.tuff,
+                        mPal.calcite, mPal.stone, mPal.stone};
+        auto const& materials = dry || c.climate.hotDry > 0.6f ? arid : c.climate.cold > 0.6f ? cold : temperate;
+        auto const* cap = materials[tier];
+        if (k < -1.2f) {
+            float const gravel = std::clamp(dcfg.screeChance, 0, 100) / 100.0f;
+            cap = c.climate.wet + patch > gravel ? mPal.moss : mPal.gravel;
+        }
+        int const soil = tier <= 1 ? std::max(2, 4 - static_cast<int>(2 * slope)) : tier <= 3 ? 2 : 1;
+        paint(x, y, z, 1, cap, {&mPal.soil, &mPal.rock, &mPal.sand});
+        if (tier >= 5) {
+            paint(x, y - 1, z, 3, materials[tier], {&mPal.soil});
+        } else {
+            auto const* subsoil = tier <= 1 || cap == mPal.moss || cap == mPal.grassBlock ? mPal.dirt : cap;
+            paint(x, y - 1, z, soil - 1, subsoil, {&mPal.soil, &mPal.rock, &mPal.sand});
+        }
+    }
+};
+
+} // namespace
+
+void paintSurface(
+    LevelChunk& chunk, TerrainVolume const& volume, core::GeneratorBinding binding,
+    std::shared_ptr<Config const> const& config, bool paintRiverBars
+) {
+    SurfacePainter(chunk, volume, binding, config, paintRiverBars).run();
+}
+
+} // namespace terra_reshape::worldgen::decoration

@@ -1,0 +1,114 @@
+#include "WorldGen/Decoration/ChunkDecorator.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace terra_reshape::worldgen::decoration {
+
+namespace {
+
+bool isLiquid(std::string_view blockName) { return containsAny(blockName, {"water", "lava"}); }
+
+} // namespace
+
+void ChunkDecorator::run(std::optional<BreachSite> const& breach) {
+    if (!mPal.stone) {
+        return;
+    }
+    scanColumns();
+    for (int x = 0; x < 16; ++x) {
+        for (int z = 0; z < 16; ++z) {
+            if (col(x, z).probe.drownedForest > 0.45f && col(x, z).water) placeDrownedSnag(x, z);
+            removeHighTrees(x, z);
+            if (col(x, z).probe.pass > 0.7f) continue;
+            placeBoulder(x, z);
+            if (col(x, z).probe.fracturedRock > 0.18f || col(x, z).probe.talus > 0.28f
+                || col(x, z).kind == Kind::AlpineScree) placeRockfall(x, z);
+        }
+    }
+    placeWaterfall();
+    placeDunes();
+    placeBankBoulder();
+    placeGroveTree();
+    if (mConfig.decoration.lowlandGrassChance > 0) {
+        for (int x = 0; x < 16; ++x) {
+            for (int z = 0; z < 16; ++z) {
+                placeCliffVines(x, z);
+                placeVegetation(x, z);
+            }
+        }
+    }
+    if (breach) decorateBreach(*breach);
+}
+
+// 从高度图顶部向下扫描，跳过树冠、树干和小型植物，找到真正的自然地面；
+// 碰到建筑等未知实心方块则判为不可装饰，避免改动结构。
+void ChunkDecorator::scanGround(int x, int z, ColumnInfo& c) {
+    int const top = mRegion.getHeightmapPos(pos(x, mMinY, z)).y - 1;
+    c.canopy = top;
+    c.y = top;
+    for (; c.y >= std::max(mMinY, top - 40); --c.y) {
+        auto const& block = blockAt(x, c.y, z);
+        auto const& name = block.getTypeName();
+        if (name.find("leaves") != std::string_view::npos) c.shaded = true;
+        if (isLiquid(name)) {
+            c.water = name == "minecraft:water" || name == "minecraft:flowing_water";
+            c.waterY = c.y;
+            c.liquid = true;
+            break;
+        }
+        if (mPal.ground.contains(block)) {
+            c.valid = true;
+            break;
+        }
+        if (!block.isAir() && name != "minecraft:snow_layer" && !isTreePart(name) && mRegion.isSolidBlockingBlock(pos(x, c.y, z))) {
+            c.blocked = true;
+            break;
+        }
+    }
+}
+
+void ChunkDecorator::scanColumns() {
+    sampleColumns([&](int x, int z, ColumnInfo& c) { scanGround(x, z, c); });
+    for (int x = -1; x <= 16; ++x) {
+        for (int z = -1; z <= 16; ++z) {
+            if (x >= 0 && x < 16 && z >= 0 && z < 16) continue;
+            ColumnInfo& c = mCols[idx(x, z)];
+            if (mRegion.getChunkAt(pos(x, mMinY, z))) {
+                scanGround(x, z, c);
+                if (c.valid || c.liquid) continue;
+            }
+            c.y = col(std::clamp(x, 0, 15), std::clamp(z, 0, 15)).y;
+        }
+    }
+}
+
+// 树心位于可生根的岸上，树冠可越过岸线；按最近水面选择伸枝方向。
+int ChunkDecorator::bankDirection(int x, int z) const {
+    int const groundY = col(x, z).y;
+    for (int step = 1; step <= 3; ++step) {
+        for (int i = 0; i < 4; ++i) {
+            int const nx = x + step * directions[i][0], nz = z + step * directions[i][1];
+            if (nx < 0 || nx >= 16 || nz < 0 || nz >= 16) continue;
+            auto const& n = col(nx, nz);
+            if (!n.water && !n.liquid) continue;
+            int const level = n.y;
+            if (std::abs(level - groundY) <= 3) {
+                auto const& name = blockAt(nx, level, nz).getTypeName();
+                if (name == "minecraft:water" || name == "minecraft:flowing_water") return i;
+            }
+        }
+    }
+    return -1;
+}
+
+std::pair<double, double> ChunkDecorator::windCoords(int x, int z) const {
+    // 对相位平面做有界域扭曲，远离原点时波长仍然稳定。
+    double const angle = prevailingWindAngle(mSeed);
+    double const c = std::cos(angle), s = std::sin(angle);
+    auto const [wx, wz] = noise::domainWarp2D(mMinX + x, mMinZ + z, noise::deriveSeed(mSeed, 0xD204u),
+                                             1.0 / 1450.0, 920.0);
+    return {wx * c + wz * s, wz * c - wx * s};
+}
+
+} // namespace terra_reshape::worldgen::decoration

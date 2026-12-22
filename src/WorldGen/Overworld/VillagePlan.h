@@ -1,0 +1,103 @@
+#pragma once
+
+#include "WorldGen/Overworld/Villages.h"
+
+#include "mc/world/level/ChunkPos.h"
+#include "mc/world/level/levelgen/structure/BoundingBox.h"
+
+#include <array>
+#include <map>
+#include <set>
+#include <vector>
+
+class Block;
+class VillageStart;
+class WorldGenerator;
+
+namespace terra_reshape::worldgen::village {
+
+struct VillageStyle {
+    std::string_view                name, paving, foundation;
+    std::array<std::string_view, 3> buildings;
+};
+
+inline constexpr VillageStyle plateau{
+    "plateau",
+    "gravel",
+    "sandstone",
+    {"stoneworks", "granary", "cistern"}
+};
+inline constexpr VillageStyle alpine{
+    "alpine",
+    "cobblestone",
+    "cobblestone",
+    {"wayhouse", "sheepfold", "woodshed"}
+};
+inline constexpr VillageStyle marsh{
+    "marsh",
+    "mangrove_planks",
+    "mangrove_log",
+    {"fishery", "boat_shed", "net_loft"}
+};
+inline constexpr VillageStyle jungle{
+    "jungle",
+    "jungle_planks",
+    "jungle_log",
+    {"fletcher", "map_room", "cocoa_garden"}
+};
+
+using Point = std::pair<int, int>;
+
+inline Point    shift(Point p, Point d, int n) { return {p.first + d.first * n, p.second + d.second * n}; }
+inline ChunkPos chunkOf(Point p) { return {p.first >> 4, p.second >> 4}; }
+
+struct Lot {
+    Point            center;
+    int              floor;
+    Point            outward; // 门口指向街道
+    std::string_view name;
+};
+struct Lane {
+    int                y;
+    Point              uphill{};
+    bool               overWater{};
+    std::optional<int> originalGround;
+};
+
+struct Plan {
+    VillageStyle const*   style{};
+    std::vector<Lot>      lots;
+    std::map<Point, Lane> lanes;
+};
+
+struct NativePiece {
+    BoundingBox                          bounds;
+    std::vector<std::pair<Point, Point>> sockets;
+};
+struct NativeVillage {
+    VillageStyle const*      style{};
+    ChunkPos                 start;
+    std::vector<NativePiece> pieces;
+    std::set<Point>          pavement;
+    std::map<Point, int>     entrances;
+};
+
+int cell(int chunk);
+Point candidateCenter(int gx, int gz, uint64_t seed);
+uint64_t positionSeed(uint64_t seed, int x, int z);
+VillageStyle const* candidateStyle(WorldGenerator& gen, Point center);
+Plan newVillage(OverworldGeneratorMultinoise& gen, BlockSource& region, Point center, uint64_t roll);
+
+bool overlaps(Point p, int radius, BoundingBox const& box);
+NativeVillage readStreets(VillageStart const& start);
+Plan extendVillage(
+    OverworldGeneratorMultinoise& gen,
+    BlockSource&                  region,
+    NativeVillage const&          village,
+    uint64_t                      roll
+);
+
+Block const* material(std::string_view id);
+void clearPlanCache();
+
+} // namespace terra_reshape::worldgen::village
