@@ -94,11 +94,11 @@ target("terrain-preview")
     add_defines("NOMINMAX", "UNICODE", "_UNICODE")
     add_cxflags("/utf-8")
     add_packages("levilamina", {links = {}})
-    add_syslinks("gdiplus")
+    add_syslinks("gdiplus", "bcrypt")
     add_includedirs("src")
     add_files("tools/preview/*.cpp", "src/Core/Noise/Noise.cpp")
     add_files("src/WorldGen/Overworld/Landforms.cpp", "src/WorldGen/Overworld/LandformShapes.cpp",
               "src/WorldGen/Overworld/LandformVariants.cpp", "src/WorldGen/Overworld/MacroTerrain.cpp",
               "src/WorldGen/Overworld/TerrainErosion.cpp", "src/WorldGen/Overworld/TerrainPresets.cpp",
               "src/WorldGen/Overworld/Coastline.cpp", "src/WorldGen/Overworld/Hydrology.cpp",
-              "src/WorldGen/Overworld/RiverNetwork.cpp")
+              "src/WorldGen/Overworld/RiverNetwork.cpp", "src/WorldGen/Overworld/DensitySculpt.cpp")

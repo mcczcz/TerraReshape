@@ -17,30 +17,6 @@
 
 namespace terra_reshape::worldgen {
 
-KarstArchColumn KarstArchColumn::sample(int x, int z, DensitySculptProbe const& probe, float karstHeight) noexcept {
-    KarstArchColumn arch{};
-    arch.rise = probe.karstRise;
-    arch.tower = noise::smoothstep(8.0f, 22.0f, arch.rise);
-    if (arch.tower > 0) {
-        double const c = std::cos(static_cast<double>(probe.karstAngle));
-        double const s = std::sin(static_cast<double>(probe.karstAngle));
-        arch.along = (-x * s + z * c) / 74.0;
-        arch.across = (x * c + z * s) / 20.0;
-        arch.neckEdge = 1.0f - noise::smoothstep(0.52f, 0.92f, arch.rise / std::max(1.0f, karstHeight * 128.0f));
-    }
-    return arch;
-}
-
-float KarstArchColumn::erosionAt(int y, float depth, uint64_t seed) const noexcept {
-    if (tower <= 0 || depth >= rise) return 0;
-    float const height = 1.0f - depth / rise;
-    // 横向噪声零面穿过峰腰，两侧留作桥墩；峰肩只侵蚀外缘。
-    float const vein = noise::perlin3D(along, y / 30.0, across, seed ^ 0xD302u);
-    float const arch = 1.0f - noise::smoothstep(0.45f, 1.0f, std::hypot((height - 0.49f) / 0.36f, vein / 0.40f));
-    float const neck = neckEdge * (1.0f - noise::smoothstep(0.06f, 0.23f, std::abs(height - 0.73f)));
-    return tower * std::max(arch, neck);
-}
-
 std::optional<BreachSite> BreachSite::sample(
     std::shared_ptr<Config const> const& config, int wx, int wz, uint64_t seed, OverworldNoises3d const& noises
 ) noexcept {
@@ -125,97 +101,6 @@ constexpr int kGridY  = 41;
 constexpr int kMinY   = -64;
 constexpr int kStepXZ = 4;
 constexpr int kStepY  = 8;
-
-// 四个邻点均用世界坐标取样。按水平位移在相邻地形高度间插值，区块边缘也能借到另一侧的峰体。
-struct WallProfile {
-    float east, west, south, north;
-    float nx, nz, steep;
-
-    float displacedHeight(float blocks) const noexcept {
-        float const dx = nx * blocks, dz = nz * blocks;
-        return (std::abs(dx) * (dx > 0 ? east : west) + std::abs(dz) * (dz > 0 ? south : north)) / 16.0f;
-    }
-};
-
-WallProfile sampleWall(std::shared_ptr<Config const> const& config, int x, int z, uint64_t seed,
-                       OverworldNoises3d const& noises) noexcept {
-    auto height = [&](int dx, int dz) {
-        return 128.0f * probeBiomeTerrain(config, x / 4 + dx, z / 4 + dz, seed, noises).offset;
-    };
-    float const center = height(0, 0);
-    WallProfile w{height(4, 0) - center, height(-4, 0) - center, height(0, 4) - center, height(0, -4) - center};
-    float const dx = w.east - w.west, dz = w.south - w.north;
-    float const length = std::hypot(dx, dz);
-    if (length > 0) {
-        w.nx = dx / length;
-        w.nz = dz / length;
-        w.steep = noise::smoothstep(4, 22, length);
-    }
-    return w;
-}
-
-void sculptSurfaceColumn(
-    float* column, int x, int z, int surfaceY, DensitySculptProbe const& probe,
-    std::shared_ptr<Config const> const& config, uint64_t seed, OverworldNoises3d const& noises
-) noexcept {
-    auto const karst = KarstArchColumn::sample(x, z, probe, config->landforms.karstHeight);
-    float const warp = noise::smoothstep(0.04f, 0.52f, probe.warpWall);
-    float const strata = noise::smoothstep(0.06f, 0.48f, probe.strataWall);
-    float const gorge = noise::smoothstep(0.06f, 0.58f, probe.gorgeWall) * (1.0f - strata);
-    float const surf = probe.surfErosion;
-    if (karst.tower + strata + gorge + surf + warp <= 0.001f) return;
-
-    WallProfile const wall = warp + strata > 0 ? sampleWall(config, x, z, seed, noises) : WallProfile{};
-    int const top = (surfaceY - kMinY) / kStepY;
-    float const gradient = top + 1 < kGridY ? (column[top] - column[top + 1]) / kStepY : 0.0f;
-    float const period = std::clamp(config->landforms.plateauStep * 1.65f, 34.0f, 55.0f);
-    double dip = 0;
-    float support = 0;
-    if (strata > 0) {
-        // 平面倾角叠加区域褶曲；同一软层跨过分区和区块仍可沿崖追踪。
-        double const angle = 6.283185307 * noise::hashToUnit(static_cast<uint32_t>(seed));
-        dip = 0.105 * (x * std::cos(angle) + z * std::sin(angle))
-            + 18.0 * noise::perlin2D(x / 410.0, z / 410.0, seed ^ 0xD305u);
-        support = noise::smoothstep(0.18f, 0.48f, noise::perlin2D(x / 33.0, z / 33.0, seed ^ 0xD306u));
-    }
-    int const reach = std::max(64, static_cast<int>(std::ceil(karst.rise / kStepY)) * kStepY);
-    int const firstY = surf > 0 ? 56 : std::max(56, surfaceY - reach);
-    int const lastY = std::min(kMinY + (kGridY - 1) * kStepY, surfaceY + 40);
-    float const ledgePhase = warp * wall.steep > 0
-        ? 2.5f * noise::perlin2D(x / 90.0, z / 90.0, seed ^ 0xD309u) : 0.0f;
-    for (int y = firstY; y <= lastY; y += kStepY) {
-        float& density = column[(y - kMinY) / kStepY];
-        float const depth = static_cast<float>(surfaceY - y);
-        float const band = 1.0f - noise::smoothstep(32, 64, std::abs(depth));
-        float offset = 0;
-        float erosion = karst.erosionAt(y, depth, seed);
-        if (warp * wall.steep * band > 0) {
-            float const fold = noise::fbm3D(x / 68.0, y / 22.0, z / 68.0, seed ^ 0xD308u, 3);
-            float const shift = std::clamp(10.0f * std::sin(y / 10.0f + 3.0f * fold) + 15.0f * fold, -15.0f, 15.0f);
-            offset += warp * shift;
-            float const ledge = std::sin(y * 6.2831853f / 13.0f + ledgePhase);
-            float const pit = noise::fbm3D(x / 20.0, y / 8.0, z / 20.0, seed ^ 0xD30Au, 2);
-            offset += warp * (6.0f * noise::smoothstep(0.55f, 0.95f, ledge) + 6.0f * pit);
-        }
-        if (strata > 0 && band > 0) {
-            float const layer = static_cast<float>(std::cos((y - dip) * 6.283185307 / period));
-            float const soft = noise::smoothstep(-0.48f, 0.35f, layer);
-            offset += strata * (6.0f * (1 - soft) - 14.0f * soft * (1 - support));
-            if (depth >= 8) erosion = std::max(erosion, strata * soft * (1 - support) * band);
-        }
-        density += gradient * band * wall.steep * std::clamp(wall.displacedHeight(offset), -40.0f, 40.0f);
-        if (density <= 0) continue;
-        if (surf > 0 && y <= 72 && depth >= 8) {
-            float const pocket = noise::perlin3D(x / 34.0, y / 24.0, z / 34.0, seed ^ 0xD303u);
-            erosion = std::max(erosion, surf * noise::smoothstep(-0.38f, 0.22f, pocket) * (y == 72 ? 0.65f : 1.0f));
-        }
-        if (gorge > 0 && depth >= 8 && depth <= 48) {
-            float const wobble = noise::perlin3D(x / 42.0, y / 24.0, z / 42.0, seed ^ 0xD304u);
-            erosion = std::max(erosion, gorge * noise::smoothstep(-0.32f, 0.26f, wobble));
-        }
-        density = noise::lerp(density, -std::max(8.0f, density), erosion);
-    }
-}
 
 LL_TYPE_INSTANCE_HOOK(
     DensityHook,
