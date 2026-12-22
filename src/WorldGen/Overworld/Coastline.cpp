@@ -200,7 +200,15 @@ CoastShape evaluateShore(
                                 * (1.0f - riverKeep);
             out.footprints[static_cast<size_t>(style)] += w * seaBand;
             if (seaBand > 1e-4f) {
-                float const lift   = stackLift(sx, sz, vanillaY, amp, w, seed, cfg);
+                // 少数海蚀柱分区在同一片浅滩上形成一簇高耸孤峰，外围逐渐回到普通石柱。
+                float cluster = 0;
+                if (unit(cellInfo.hash, 0x817u) < 0.18f && cfg.stackHeight > 0) {
+                    float const r = outlineDistance(sv.x - cellInfo.px, sv.z - cellInfo.pz,
+                                                    0.41 * cell, 0.28 * cell, cellInfo.hash, 0.24f);
+                    cluster = w * (1 - noise::smoothstep(0.31f, 1, r));
+                }
+                float const lift = stackLift(sx, sz, vanillaY, amp * (1 + 2.6f * cluster), w, seed, cfg);
+                out.pinnacles += seaBand * cluster * noise::smoothstep(8, 28, lift);
                 float const island = w * islandLift(sx, sz, vanillaY, seed);
                 out.surfErosion += seaBand * noise::smoothstep(2.0f, 12.0f, lift);
                 delta             += seaBand * island / kBlocksPerOffset;
@@ -274,6 +282,27 @@ CoastShape evaluateOcean(double x, double z, uint64_t worldSeed, float vanillaY,
         case CoastStyle::Seamount:
         case CoastStyle::VolcanicIsland: {
             bool const island = style == CoastStyle::VolcanicIsland;
+            // 火山岛链共用裂隙走向，五座锥体各有半径、锥顶和火口，海床取并集而不叠加。
+            if (island && unit(cell.hash, 0x818u) < 0.19f) {
+                double const angle = 3.14159265 * unit(cell.hash, 4u);
+                double const u = dx * std::cos(angle) + dz * std::sin(angle);
+                double const v = dz * std::cos(angle) - dx * std::sin(angle);
+                float cover = 0;
+                for (int j = 0; j < 5; ++j) {
+                    auto const coneKey = noise::rehash(cell.hash, 0x820u + j);
+                    double const axis = 0.13 + 0.077 * unit(coneKey, 1);
+                    double const bend = 0.12 * (unit(coneKey, 2) - 0.5);
+                    float const r = outlineDistance(u - (j - 2) * 0.22, v - bend, axis, axis * 0.78, coneKey, 0.23f);
+                    if (r >= 1) continue;
+                    float const summit = 92 + 43 * unit(coneKey, 3);
+                    float const cone = (1 - r) * (summit - vanillaY) - 21 * (1 - noise::smoothstep(0, 0.13f, r));
+                    delta = std::max(delta, cone);
+                    cover = std::max(cover, 1 - r);
+                }
+                out.footprints[static_cast<size_t>(style)] += cell.weight * cover;
+                out.chain += cell.weight * cover;
+                break;
+            }
             float const radius = 0.22f + 0.10f * unit(cell.hash, 2u);
             float const d = outlineDistance(
                 dx, dz, radius * (island ? 1.13 : 1.32), radius * (island ? 0.90 : 0.80), cell.hash, 0.45f
@@ -344,6 +373,8 @@ CoastShape evaluateCoast(
     }
     shore.offsetDelta = noise::lerp(shore.offsetDelta, deep.offsetDelta, mix);
     shore.lagoon *= 1.0f - mix;
+    shore.pinnacles *= 1.0f - mix;
+    shore.chain = deep.chain * mix;
     shore.rugged *= 1.0f - mix;
     shore.surfErosion *= 1.0f - mix;
     shore.carveMix *= 1.0f - mix;

@@ -1,5 +1,6 @@
 #include "WorldGen/Overworld/MacroTerrain.h"
 #include "WorldGen/Overworld/Hydrology.h"
+#include "WorldGen/Overworld/RegionalLandmarks.h"
 #include "Core/Noise/Noise.h"
 #include <algorithm>
 #include <cmath>
@@ -39,6 +40,20 @@ warpLandformCoords(int worldBlockX, int worldBlockZ, uint64_t worldSeed, float h
     double const sx = static_cast<double>(worldBlockX) / hScale;
     double const sz = static_cast<double>(worldBlockZ) / hScale;
     return noise::domainWarp2D(sx, sz, noise::deriveSeed(worldSeed, 0xA11CE01ull), 1.0 / 1600.0, 100.0);
+}
+
+// 群系和装饰分别采样，但山口、奇观替换原有地表的权重必须一致。
+float applyRegionalSurface(auto& surface, regional::Landmark const& site) noexcept {
+    float const keep = (1 - surface.pass) * (1 - site.weight);
+    if (keep < 1) {
+        float const weight = (1 - surface.pass) * site.weight;
+        surface.glacier = keep * surface.glacier + weight * site.ice;
+        surface.moraine = keep * surface.moraine + weight * site.moraine;
+        surface.volcanic *= keep;
+        surface.crater *= keep;
+        surface.badlands *= keep;
+    }
+    return keep;
 }
 
 struct InlandMasks {
@@ -223,6 +238,7 @@ MacroTerrainEval terrainBeforeRivers(
     float       newFactor      = vanillaFactor;
     float       newJag         = vanillaJag;
     float levelGround = 0;
+    float detailKeep = 1;
     if (inlandMask > 1e-4f) {
         auto const [wx, wz] = warpLandformCoords(worldBlockX, worldBlockZ, worldSeed, hScale);
         float const canyonZone = noise::smootherstep(0.0f, 0.25f, noise::fbm2D(wx / 2600.0, wz / 2600.0,
@@ -364,6 +380,8 @@ MacroTerrainEval terrainBeforeRivers(
         out.biome.plateau = weight(Landform::Plateau);
         out.biome.karst = weight(Landform::Karst);
         out.biome.basin = weight(Landform::Basin);
+        out.biome.rain = landGate * sample.belt.rain;
+        out.biome.pass = landGate * sample.belt.pass;
         out.sculpt.plain = weight(Landform::Vanilla) * (1.0f - noise::smoothstep(-0.32f, -0.20f, vanillaOffset));
         out.biome.playa += landGate * transition.deposits.playa;
         out.sculpt.karstRise *= landGate;
@@ -398,6 +416,43 @@ MacroTerrainEval terrainBeforeRivers(
             if (plain >= 0.65f) out.biome.plainBiome = sample.plainBiome;
         }
 
+        // 山前平原承接冲积扇，山口最后压平主峰、支脊和峡谷；河湖选线仍读取这份基面。
+        auto const& belt = sample.belt;
+        float const foreplain = 0.84f * landGate * belt.apron * (1 - incision);
+        newOffset = noise::lerp(newOffset, yToOffset(81 + 0.4f * regionalY), foreplain);
+        levelGround = std::max(levelGround, foreplain);
+        float const pass = out.biome.pass;
+        auto const site = regional::sample(worldBlockX, worldBlockZ, worldSeed, config, noises,
+                                           landGate * nonVanilla, pass);
+        if (site.weight > 0) {
+            newOffset = noise::lerp(newOffset, yToOffset(site.targetY), site.weight);
+            if (site.weight * (1 - pass) > 0.35f) {
+                out.biome.wonder = site.kind;
+                out.biome.plainBiome = PlainBiome::None;
+            }
+            if (site.roof > site.floor) {
+                out.sculpt.openingFloor = site.floor;
+                out.sculpt.openingRoof = noise::lerp(site.floor, site.roof, noise::smoothstep(0.55f, 0.95f, site.weight));
+            }
+        }
+        if (pass > 0) {
+            float const portal = cfg.volumetricTerrain ? noise::smoothstep(0.8f, 1, pass) : 0;
+            newOffset = noise::lerp(newOffset, yToOffset(belt.passY + portal * belt.tunnelRise), pass);
+            if (portal > 0 && belt.tunnelClearance > 0) {
+                out.sculpt.openingFloor = belt.passY - 4;
+                out.sculpt.openingRoof = out.sculpt.openingFloor + portal * belt.tunnelClearance;
+            }
+        }
+        detailKeep = applyRegionalSurface(out.biome, site);
+        levelGround = std::max(levelGround, 1 - detailKeep);
+        out.biome.playa *= detailKeep;
+        out.biome.sinkholeFloor *= detailKeep;
+        out.sculpt.sinkholeFloor *= detailKeep;
+        out.sculpt.faultFloor *= detailKeep;
+        out.sculpt.warpWall *= detailKeep;
+        out.sculpt.strataWall *= detailKeep;
+        out.sculpt.gorgeWall *= detailKeep;
+        out.sculpt.karstRise *= detailKeep;
         out.macroElevation = strength * regionalY / kBlocksPerOffset;
         out.landformDelta  = strength * (targetOffset - vanillaOffset);
         out.canyonCut      = canyonCut;
@@ -412,6 +467,8 @@ MacroTerrainEval terrainBeforeRivers(
     auto const style = static_cast<size_t>(dominant - coast.weights.begin());
     out.biome.coastStyle = static_cast<CoastStyle>(style);
     out.biome.coastFeature = coast.footprints[style];
+    if (coast.pinnacles > 0.20f) out.biome.wonder = NaturalWonder::SeaPinnacles;
+    if (coast.chain > 0.20f) out.biome.wonder = NaturalWonder::VolcanicChain;
     out.biome.lagoon = coast.lagoon;
     out.biome.fjord = coast.weights[static_cast<size_t>(CoastStyle::Fjord)];
     out.gates.coastKeep = 1 - coast.carveMix;
@@ -452,7 +509,7 @@ MacroTerrainEval terrainBeforeRivers(
         p.shattered = fractureZone(worldBlockX, worldBlockZ, worldSeed, out.landforms, cliffs)
                     * std::max(land * (1 - levelGround), cliffs);
         p.spires = std::max(p.shattered, land * (1 - levelGround) * out.landforms[static_cast<size_t>(Landform::Karst)]);
-        p.cuestaArch = land * out.landforms[static_cast<size_t>(Landform::Cuesta)];
+        p.cuestaArch = land * detailKeep * out.landforms[static_cast<size_t>(Landform::Cuesta)];
         p.seaArch = noise::clamp01(cliffs + stacks);
         if (p.shattered > 0) {
             float const local = noise::perlin2D(worldBlockX / 155.0, worldBlockZ / 155.0, worldSeed ^ 0xD402u);
@@ -620,6 +677,8 @@ LandformSurfaceProbe probeLandformSurface(
     auto const [wx, wz] = warpLandformCoords(worldBlockX, worldBlockZ, worldSeed, hScale);
     auto const transition = transitionLandform(sample, config.landforms);
     float const land = masks.inland * masks.relief;
+    probe.rain = land * sample.belt.rain;
+    probe.pass = land * sample.belt.pass;
     probe.deposits.add(transition.deposits, land);
     probe.moraine = land * transition.moraine;
     probe.badlands = land * transition.badlands;
@@ -654,7 +713,19 @@ LandformSurfaceProbe probeLandformSurface(
         probe.bare = noise::lerp(probe.bare, 0.92f, probe.deposits.ash);
         probe.bare *= 1 - 0.85f * probe.deposits.volcanicSoil;
     }
-    probe.bare = noise::clamp01(probe.bare);
+    auto const site = regional::sample(worldBlockX, worldBlockZ, worldSeed, config, noises,
+                                       land * probe.nonVanilla, probe.pass);
+    float const keep = applyRegionalSurface(probe, site);
+    if (site.kind == NaturalWonder::DrownedForest) probe.drownedForest = site.weight * (1 - probe.pass);
+    if (keep < 1) {
+        SurfaceDeposits deposits{};
+        deposits.add(probe.deposits, keep);
+        probe.deposits = deposits;
+        probe.fracturedRock *= keep;
+        probe.talus *= keep;
+    }
+    probe.meadow = std::max(probe.meadow, probe.pass);
+    probe.bare = noise::clamp01(probe.bare * (1 - probe.pass) - 0.25f * probe.rain);
     return probe;
 }
 

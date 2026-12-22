@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 
 struct OverworldNoises3d;
@@ -18,6 +19,15 @@ struct ProvinceClimate {
     float inlandRelief;
     float maritime;
 };
+
+// 不修改原始气候缓存：地质选区使用原值，湖型与植被各在消费时应用一次地形降水。
+[[nodiscard]] inline ProvinceClimate withMountainRain(ProvinceClimate climate, float rain) noexcept {
+    climate.wet = std::clamp(climate.wet + 0.58f * rain, 0.0f, 1.0f);
+    climate.hotDry = std::clamp(climate.hotDry - 0.52f * rain * (1 - climate.cold), 0.0f, 1.0f);
+    return climate;
+}
+
+[[nodiscard]] constexpr float mountainSnowShift(float rain) noexcept { return -14 * rain; }
 
 [[nodiscard]] ProvinceClimate sampleProvinceClimate(
     OverworldNoises3d const& noises, uint64_t worldSeed, double centerX, double centerZ

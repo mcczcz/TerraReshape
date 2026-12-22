@@ -456,7 +456,7 @@ struct ColumnInfo {
     bool             shaded = false;
     bool             water = false;
     int              waterY{};
-    float            dither{};
+    float            dither{}, regionalSnow{};
     ProvinceClimate  climate{};
     std::string_view biome;
     Kind kind{Kind::Original};
@@ -647,6 +647,9 @@ protected:
                         c.climate.cold += w * climate.cold;
                         c.climate.hotDry += w * climate.hotDry;
                         c.climate.wet += w * climate.wet;
+                        c.probe.rain += w * p.rain;
+                        c.probe.pass += w * p.pass;
+                        c.probe.drownedForest += w * p.drownedForest;
                         c.probe.duneCoast += w * p.duneCoast;
                         c.probe.shorePlatform += w * p.shorePlatform;
                         c.probe.deposits.add(p.deposits, w);
@@ -668,6 +671,10 @@ protected:
                     }
                 }
                 c.probe.dominant = dominantLandform(c.probe.weights);
+                // 雪线只加一次雨影修正，避免又从调整后的干湿指标重复计算。
+                c.regionalSnow = 22 * c.climate.hotDry - 28 * c.climate.cold - 7 * c.climate.wet
+                               + mountainSnowShift(c.probe.rain);
+                c.climate = withMountainRain(c.climate, c.probe.rain);
             }
         }
     }
@@ -680,8 +687,7 @@ protected:
     }
 
     float snowLineAt(int x, int z) const {
-        auto const& climate = col(x, z).climate;
-        return mConfig.decoration.snowLineY + 22.0f * climate.hotDry - 28.0f * climate.cold - 7.0f * climate.wet
+        return mConfig.decoration.snowLineY + col(x, z).regionalSnow
              + 16.0f * exposureAt(x, z) + 12.0f * col(x, z).dither;
     }
 
@@ -844,7 +850,7 @@ private:
         case Kind::AlpineMeadow:
             cap = p.grassBlock;
             pool = c.probe.deposits.braid > 0.25f || (slope < 0.4f && std::abs(noiseAt(x, z, 70, 0xD395u)) < 0.018f);
-            if (y >= mConfig.decoration.snowLineY - 15 && exposureAt(x, z) < 0 && patch < -0.16f
+            if (y >= snowLineAt(x, z) - 15 && exposureAt(x, z) < 0 && patch < -0.16f
                 && y + 1 < mVolume.end && blockAt(x, y + 1, z).isAir() && p.snowLayers[0])
                 set(x, y + 1, z, *p.snowLayers[0]);
             break;
@@ -1206,7 +1212,9 @@ public:
         scanColumns();
         for (int x = 0; x < 16; ++x) {
             for (int z = 0; z < 16; ++z) {
+                if (col(x, z).probe.drownedForest > 0.45f && col(x, z).water) placeDrownedSnag(x, z);
                 removeHighTrees(x, z);
+                if (col(x, z).probe.pass > 0.7f) continue;
                 placeBoulder(x, z);
                 if (col(x, z).probe.fracturedRock > 0.18f || col(x, z).kind == Kind::AlpineScree) placeRockfall(x, z);
             }
@@ -1320,6 +1328,20 @@ private:
                 set(nx, y, nz, *vine);
             }
         }
+    }
+
+    void placeDrownedSnag(int x, int z) {
+        auto const& c = col(x, z);
+        auto const h = hashAt(x, c.waterY, z, 0xD39Bu);
+        if (!mPal.oak.log || !mPal.water || nearBlockedColumn(x, z) || c.shaded
+            || h % 2100 >= std::clamp(mConfig.decoration.groveTreeChance, 0, 100) * c.probe.drownedForest) return;
+        int bed = c.waterY;
+        while (bed > mMinY && bed > c.waterY - 7 && &blockAt(x, bed, z) == mPal.water) --bed;
+        if (bed == c.waterY || !mPal.ground.contains(blockAt(x, bed, z))) return;
+        int const tip = c.waterY + 2 + static_cast<int>(noise::rehash(h, 1) % 5);
+        if (tip >= mRegion.getMaxHeight()) return;
+        for (int y = c.waterY + 1; y <= tip; ++y) if (!blockAt(x, y, z).isAir()) return;
+        for (int y = bed + 1; y <= tip; ++y) set(x, y, z, *mPal.oak.log);
     }
 
     void placeWaterPlants(int x, int z, ColumnInfo const& c) {
@@ -1659,7 +1681,7 @@ private:
         // 草甸中心稀疏，外围逐渐恢复林冠。火山外坡在积灰带之外恢复林地。
         float const soil = mConfig.decoration.volcanicSurface ? c.probe.deposits.volcanicSoil : 0;
         float const cover = (1 - 0.94f * c.probe.meadow) * (1 + 2.5f * soil);
-        float const chance = mConfig.decoration.groveTreeChance * grove * cover
+        float const chance = mConfig.decoration.groveTreeChance * grove * cover * (1 + 0.75f * c.probe.rain)
                            * (savanna ? 0.65f : (valley || birchGrove ? 2.4f : (woods ? 1.0f : 0.35f)))
                            * (shoulder ? 1.0f : 1.0f - c.probe.bare);
         float const density = c.kind == Kind::AlpineMeadow ? 0.07f : c.kind == Kind::DrumlinPasture ? 0.20f : 1.0f;
@@ -1900,7 +1922,7 @@ private:
 
     std::pair<double, double> windCoords(int x, int z) const {
         // 对相位平面做有界域扭曲，远离原点时波长仍然稳定。
-        double const angle = 6.283185307179586 * noise::hashToUnit(static_cast<uint32_t>(noise::deriveSeed(mSeed, 0xD201u)));
+        double const angle = prevailingWindAngle(mSeed);
         double const c = std::cos(angle), s = std::sin(angle);
         auto const [wx, wz] = noise::domainWarp2D(mMinX + x, mMinZ + z, noise::deriveSeed(mSeed, 0xD204u),
                                                  1.0 / 1450.0, 920.0);
@@ -2154,7 +2176,9 @@ private:
     void placeWaterfall() {
         auto const& dcfg = mConfig.decoration;
         uint32_t const h = chunkHash(2);
-        if (h % 100 >= 3.0f * dcfg.waterfallChance) {
+        // 预筛上限同时计入桌山倍率和迎风坡增湿，不能提前丢掉湿坡候选。
+        constexpr float rainBoost = 0.72f;
+        if (h % 100 >= 3.0f * (1 + rainBoost) * dcfg.waterfallChance) {
             return;
         }
         int const start = static_cast<int>(noise::rehash(h, 1) % 256);
@@ -2168,7 +2192,8 @@ private:
             ColumnInfo const& c = mCols[idx(x, z)];
             float const multiplier = c.kind == Kind::Tepui ? 3.0f : c.kind == Kind::Fjord ? 2.0f
                                    : c.kind == Kind::Alpine ? 1.5f : 1.0f;
-            if (h % 100 >= multiplier * dcfg.waterfallChance || !c.valid || c.liquid || nearBlockedColumn(x, z)
+            float const moisture = c.probe.volcanic > 0.4f ? 1.0f : 1 + rainBoost * c.probe.rain;
+            if (h % 100 >= multiplier * moisture * dcfg.waterfallChance || !c.valid || c.liquid || nearBlockedColumn(x, z)
                 || (c.probe.nonVanilla < 0.5f && !isRockyBiome(c.biome) && c.kind != Kind::Fjord)) {
                 continue;
             }

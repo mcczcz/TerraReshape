@@ -79,8 +79,9 @@ LakePlan planLake(std::shared_ptr<Config const> const& cfg, OverworldNoises3d co
     }
     auto const& b = terrain.biome;
     float const ground = height(terrain);
-    if (ground < 60 || ground > 268 || terrain.vanillaOffset < -0.55f) return {};
-    auto const climate = sampleProvinceClimate(noises, seed, x, z);
+    if (ground < 60 || ground > 268 || terrain.vanillaOffset < -0.55f || b.pass > 0.4f
+        || b.wonder == NaturalWonder::StoneBridge || b.wonder == NaturalWonder::Collapse) return {};
+    auto const climate = withMountainRain(sampleProvinceClimate(noises, seed, x, z), b.rain);
     // 八个方向测量鞍部和横坡。长轴沿谷底，连通湖沿河流切线。
     float low = ground + 500, high = -500, best = 1e6f;
     double angle = 0;

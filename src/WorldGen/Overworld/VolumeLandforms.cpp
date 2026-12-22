@@ -98,7 +98,8 @@ void sculptVolumeLandforms(float* col, int x, int z, int surfaceY, DensitySculpt
         }
     }
     auto const island = islandAt(x, z, cfg, seed, noises);
-    if (p.shattered <= 0 && !radius && !span && island.radial > 1.16f) return;
+    bool const opening = p.openingRoof > p.openingFloor;
+    if (!opening && p.shattered <= 0 && !radius && !span && island.radial > 1.16f) return;
     // 5×5×41 覆盖 Y=-64..256，顶层密度保持原样。大尺度实体和洞都至少跨两个垂直采样间隔。
     for (int gy = 1; gy < 40; ++gy) {
         int const y = -64 + 8 * gy;
@@ -132,6 +133,8 @@ void sculptVolumeLandforms(float* col, int x, int z, int surfaceY, DensitySculpt
             float const inside = (1 - std::hypot(island.radial, dy / side)) * side;
             addSolid(d, inside);
         }
+        if (opening && y >= p.openingFloor - 8 && y <= p.openingRoof + 8)
+            cutSolid(d, std::min(y - p.openingFloor, p.openingRoof - y));
     }
 }
 

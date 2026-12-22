@@ -66,12 +66,21 @@ struct LandformCell {
     float          plainTransfer = 0.0f; // 扩展平原时转移的权重
 };
 
+// 迎风为正，背风为负；山口和山前平原沿用同一条山脉的横剖面。
+struct BeltProfile {
+    float rain{}, pass{}, passY{}, apron{};
+    float tunnelRise{}, tunnelClearance{};
+};
+
+[[nodiscard]] double prevailingWindAngle(uint64_t seed) noexcept;
+
 struct LandformSample {
     // 分区格子之外，造山带最多贡献五种地貌，原版平原可再贡献一项。
     std::array<LandformCell, kMaxSoftCells + 6> cells{};
     float plainWeight{};
     PlainBiome plainBiome{};
     float ridgeY{}, summit{}, beltGorge{}; // 造山带横截面和主峰锚定权重
+    BeltProfile belt{};
     float foothillFan = 0.0f;
     float foothillMoraine = 0.0f;
     size_t                                     count = 0;

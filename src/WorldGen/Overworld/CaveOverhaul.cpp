@@ -57,6 +57,8 @@ std::optional<BreachSite> BreachSite::sample(
     bool const karst = probe.sinkholeFloor > 0.34f;
     bool const fault = probe.faultFloor > 0.25f;
     auto const t = probeBiomeTerrain(config, x / 4, z / 4, seed, noises);
+    // 不在山口路面、天然桥面和已经掏空的塌陷厅上再开侧洞或竖井。
+    if (t.pass > 0.35f || t.wonder == NaturalWonder::StoneBridge || t.wonder == NaturalWonder::Collapse) return {};
     float const rim = 128.0f * (1.0f + t.offset);
     if (config->overworld.volumetricTerrain && !karst && !fault && rim > 94 && rim < 244
         && (t.mountain + t.plateau + probe.cuestaArch + probe.shattered > 0.45f)

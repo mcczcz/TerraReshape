@@ -11,7 +11,13 @@ struct OverworldNoises3d;
 
 namespace terra_reshape::worldgen {
 
+enum class NaturalWonder : uint8_t {
+    None, Sinkholes, RingBasin, Mesa, StoneBridge, GlacierValley, Fissure, DrownedForest,
+    SeaPinnacles, VolcanicChain, Collapse, Count
+};
+
 struct DensitySculptProbe {
+    float openingFloor{}, openingRoof{}; // 天然桥、塌陷厅和山口隧洞共用的净空区间
     float shattered{}, spires{}, cuestaArch{}, seaArch{};
     float karstRise = 0.0f; // 峰体相对基底的抬升量（方块）
     float karstAngle = 0.0f; // 该峰体所属分区的主走向
@@ -29,6 +35,8 @@ struct BiomeTerrain {
     CoastStyle coastStyle{CoastStyle::Vanilla};
     float coastFeature{}, lagoon{}, foldRidge{}, foldDip{}, moraine{}, sinkholeFloor{}, tepuiTop{};
     float oxbow{}, terrace{};
+    float rain{}, pass{};
+    NaturalWonder wonder{};
     bool lakeShore{};
     LakeKind lakeKind{};
     float offset{}, factor{}, uplift{}, mountain{}, plateau{}, karst{}, basin{}, fjord{}, fjordCut{};
@@ -73,6 +81,7 @@ struct MacroTerrainEval {
 struct LandformSurfaceProbe {
     SurfaceDeposits deposits{};
     float duneCoast{}, shorePlatform{};
+    float rain{}, pass{}, drownedForest{};
     float    fracturedRock = 0.0f;
     float    cove = 0.0f;
     Landform dominant   = Landform::Vanilla;

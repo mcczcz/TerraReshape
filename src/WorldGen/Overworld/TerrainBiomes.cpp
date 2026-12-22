@@ -62,6 +62,7 @@ void adjustClimate(Entry& entry, BiomeTerrain const& t) {
     float const rise = std::clamp(t.uplift / 100.0f, -1.0f, 1.0f);
     float const ice = std::clamp(std::max(t.glacier, t.fjord), 0.0f, 1.0f);
     float const ridge = std::max(rise, 0.0f);
+    if (t.rain != 0) entry.humidity = std::clamp(entry.humidity + 0.38f * t.rain, -1.0f, 1.0f);
     if (rise == 0 && ice == 0) return;
     entry.temperature = std::clamp(entry.temperature - 0.48f * ridge - 0.26f * ice, -1.0f, 1.0f);
     entry.erosion = std::clamp(entry.erosion - 0.60f * rise, -1.0f, 1.0f);
@@ -94,7 +95,9 @@ Column columnAt(World const& world, Snapshot const& cfg, int qx, int qz, Entry c
     }
     float dx = 0, dz = 0;
     if (t.mountain > 0.2f || t.province == Landform::Volcano || t.province == Landform::Plateau
-        || t.river > 0 || t.fjord > 0.2f || t.glacier > 0.2f) {
+        || t.river > 0 || t.fjord > 0.2f || t.glacier > 0.2f || t.pass > 0.65f
+        || t.wonder == NaturalWonder::Mesa || t.wonder == NaturalWonder::Sinkholes
+        || t.wonder == NaturalWonder::GlacierValley) {
         dx = 16.0f * (terrainAt(qx + 1, qz).offset - terrainAt(qx - 1, qz).offset);
         dz = 16.0f * (terrainAt(qx, qz + 1).offset - terrainAt(qx, qz - 1).offset);
     }
@@ -133,8 +136,8 @@ Kind classifySurface(Column const& c, Config const& cfg) {
     auto const& t = c.terrain;
     auto const province = t.province;
     float const altitude = 128.0f * (1.0f + t.offset);
-    float const rock = static_cast<float>(cfg.decoration.rockLineY);
-    float const snow = static_cast<float>(cfg.decoration.snowLineY);
+    float const snow = cfg.decoration.snowLineY + mountainSnowShift(t.rain);
+    float const rock = std::min(static_cast<float>(cfg.decoration.rockLineY), snow - 4);
     bool const gentle = c.slope < 0.6f;
     if (t.lakeShore) {
         switch (t.lakeKind) {
@@ -147,9 +150,19 @@ Kind classifySurface(Column const& c, Config const& cfg) {
         default: break;
         }
     }
+    if (t.wonder == NaturalWonder::DrownedForest && altitude < 68) return Kind::OxbowWetland;
     if (province == Landform::Rift && (t.waterY > 0 || altitude < 63)) return Kind::RiftLake;
     if (t.oxbow > 0.15f) return Kind::OxbowWetland;
     if (t.lagoon > 0.2f) return Kind::SaltMarsh;
+    if (t.wonder == NaturalWonder::GlacierValley) {
+        if (t.glacier > 0.24f) return Kind::Glacier;
+        if (t.moraine > 0.4f) return Kind::MoraineLakes;
+        if (altitude >= snow) return Kind::AlpineCrags;
+        return gentle ? Kind::AlpineMeadow : Kind::AlpineScree;
+    }
+    if (t.wonder == NaturalWonder::Mesa && altitude > 145 && gentle) return Kind::Tepui;
+    if (t.wonder == NaturalWonder::Sinkholes && altitude < 84 && gentle) return Kind::DolineMeadow;
+    if (t.pass > 0.65f && gentle && altitude > 95 && altitude < snow) return Kind::AlpineMeadow;
     if (t.crater > 0.25f) return Kind::Caldera;
     if (t.volcanic > 0.58f && gentle) return Kind::LavaField;
     if ((t.glacier > 0.24f || t.subform == Subform::GlacialValley) && altitude >= rock)
@@ -173,7 +186,17 @@ Kind classifySurface(Column const& c, Config const& cfg) {
     }
     if (gentle && (t.terrace > 0.25f || (altitude < 95 && t.river >= 0.2f && t.river <= 0.5f)))
         return Kind::Floodplain;
-    if (t.waterY <= 0 && t.river < 0.5f && altitude > 63) {
+    // 只在前山和山麓的低坡替换植被带，保留河滩、盐湖和高处的垂直分带。
+    bool const foothill = province == Landform::Hills || province == Landform::Basin
+                       || province == Landform::Cuesta || province == Landform::Folded;
+    if (foothill && t.wonder == NaturalWonder::None && t.pass < 0.35f && t.waterY <= 0 && t.river < 0.2f
+        && altitude > 68 && altitude < rock - 22 && c.slope < 0.85f) {
+        if (t.rain > 0.40f && c.climate.humidity > 0.22f)
+            return c.climate.temperature > 0.32f ? Kind::Jungle : Kind::Pine;
+        if (t.rain < -0.40f && c.climate.humidity < -0.15f && c.climate.temperature > -0.12f)
+            return c.climate.temperature > 0.24f ? Kind::InselbergSavanna : Kind::Plains;
+    }
+    if (t.waterY <= 0 && t.river < 0.5f && altitude > 63 && std::abs(t.rain) < 0.40f) {
         switch (t.plainBiome) {
         case PlainBiome::Grass: return Kind::Plains;
         case PlainBiome::Sunflower: return Kind::SunflowerPlains;
@@ -638,7 +661,7 @@ std::unique_ptr<BiomeSource> wrapTerrainBiomes(std::unique_ptr<BiomeSource> sour
     uint64_t seed, OverworldNoises3d const& noises, BiomeRegistry const& registry, DimensionHeightRange const& range) {
     if (!source || (source->getType() != BiomeSourceType::BiomeSource3d &&
                     source->getType() != BiomeSourceType::ReplacememtBiomeSource)) return source;
-    float angle = 6.2831853f * noise::hashToUnit(static_cast<uint32_t>(noise::splitMix64(seed)));
+    float const angle = static_cast<float>(prevailingWindAngle(seed));
     World world{owner, noises, seed, range.mMin, range.mMax, std::cos(angle), std::sin(angle)};
     return std::make_unique<TerrainSource>(std::move(source), world, registry, owner.mChunkBlenderFactory.get());
 }

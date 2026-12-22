@@ -59,11 +59,13 @@ struct Uv {
 struct MountainBelt {
     double phase, along;
     float core, foreland, foothill, basin, cuesta, fan, ridgeY, summit, gorge;
+    BeltProfile profile;
 };
 
 MountainBelt mountainBelt(double x, double z, uint64_t seed) noexcept {
     uint32_t const h = static_cast<uint32_t>(salt(seed, 0x6E01));
-    auto const [u, v] = rotate(x, z, unit(h, 1) * static_cast<float>(kTwoPi));
+    float const angle = unit(h, 1) * static_cast<float>(kTwoPi);
+    auto const [u, v] = rotate(x, z, angle);
     double const period = 4500.0 + 3500.0 * unit(h, 2);
     auto const bend = noise::perlin2DGrad(u / 5100.0, v / 3500.0, salt(seed, 0x6E11));
     auto const drift = noise::perlin2DGrad(u / 9200.0, v / 7800.0, salt(seed, 0x6E12));
@@ -91,7 +93,9 @@ MountainBelt mountainBelt(double x, double z, uint64_t seed) noexcept {
     float const core = span * std::max(1 - noise::smootherstep(230, 650, distance), 0.79f * spur);
     float const front = span * std::max(1 - noise::smootherstep(750, 1150, distance), spur);
     float const foot = span * (1 - noise::smootherstep(1250, 1550, distance));
-    float const ridgeY = 130 + axis * (100 + 85 * peaks) + (1 - axis) * 85 * spur;
+    // 主峰下方留一圈高肩，向前山退成较缓的林坡；支脊仍能越过这条台肩。
+    float const shoulder = 1 - noise::smootherstep(330, 680, distance);
+    float const ridgeY = 116 + 44 * shoulder + axis * (70 + 85 * peaks) + (1 - axis) * 64 * spur;
     float const summit = axis * peaks * span;
     float const lithology = noise::perlin2D(u / 1450, v / 1870, salt(seed, 0x6E13));
     float const cuesta = noise::smoothstep(-0.18f, 0.18f, lithology);
@@ -109,7 +113,40 @@ MountainBelt mountainBelt(double x, double z, uint64_t seed) noexcept {
     float const wall = (unit(key, 4) < 0.5f ? -1 : 1) * static_cast<float>(std::remainder(phase, period));
     float const gorge = span * (1 - noise::smootherstep(13, 110, std::abs(wall - 420 - 160 * peaks)))
                       * noise::smoothstep(-0.35f, 0.05f, lithology);
-    return {phase, v, core, front - core, foot - front, basin, cuesta, fan, ridgeY, summit, gorge};
+    BeltProfile profile{};
+    float const side = std::copysign(distance, static_cast<float>(std::remainder(phase, period)));
+    if (span > 0 && distance < 1550) {
+        profile.apron = span * noise::smootherstep(1020, 1320, distance)
+                      * (1 - noise::smootherstep(1370, 1550, distance));
+        // 沿脊分段选取山口。路径只随横向距离弯曲，中心线连续穿过主脊和两侧前山。
+        int const slot = static_cast<int>(std::floor(along / 2600));
+        auto const passKey = noise::cellHash2D(beltId, slot, salt(seed, 0x6E20));
+        float const offset = static_cast<float>(along - (slot + 0.25 + 0.50 * unit(passKey, 1)) * 2600);
+        if (std::abs(offset) < 500 && unit(passKey, 2) < 0.86f) {
+            float const track = offset + 128 * noise::perlin2D(side / 480.0, 0.31, passKey);
+            float const width = 44 + 32 * unit(passKey, 3);
+            float const approach = 1 - noise::smootherstep(1040, 1510, distance);
+            profile.pass = span * approach * (1 - noise::smootherstep(width, width + 188, std::abs(track)));
+            profile.passY = 81 + (49 + 24 * unit(passKey, 4)) * (1 - noise::smoothstep(0, 1300, distance));
+            if (unit(passKey, 5) < 0.23f && distance < 106) {
+                // 洞口外先使岩盖完全消失，再收窄净空，避免留下堵住山口的薄墙。
+                profile.tunnelRise = (1 - noise::smoothstep(24, 80, distance)) * (54 + 12 * peaks);
+                profile.tunnelClearance = (1 - noise::smoothstep(81, 106, distance))
+                                        * (1 - noise::smoothstep(9, 31, std::abs(track))) * 29;
+            }
+        }
+    }
+    // 相位梯度是弯曲山脊的法向。风沿脊吹时几乎不截留水汽，背风阴影比迎风湿坡更长。
+    if (span > 0 && between < 1 && distance < 2450) {
+        double const wind = prevailingWindAngle(seed) - angle;
+        float const cross = static_cast<float>((std::cos(wind) * dx + std::sin(wind) * dz)
+                                             / std::max(0.45, std::hypot(dx, dz)));
+        float const facing = std::clamp(-side * cross / 215, -1.0f, 1.0f);
+        float const reach = facing > 0 ? 1370.0f : 2450.0f;
+        profile.rain = facing * std::abs(cross) * span * (1 - between) * (0.65f + 0.35f * peaks)
+                     * (1 - noise::smootherstep(480, reach, distance)) * (1 - 0.68f * profile.pass);
+    }
+    return {phase, v, core, front - core, foot - front, basin, cuesta, fan, ridgeY, summit, gorge, profile};
 }
 
 [[nodiscard]] LandformTraits makeTraits(uint32_t h, uint64_t worldSeed, float variation) noexcept {
@@ -715,6 +752,10 @@ void expandNativePlains(LandformSample& sample, int x, int z, OverworldNoises3d 
 
 } // namespace
 
+double prevailingWindAngle(uint64_t seed) noexcept {
+    return kTwoPi * noise::hashToUnit(static_cast<uint32_t>(salt(seed, 0xD201u)));
+}
+
 LandformSample sampleLandforms(
     int                   worldBlockX,
     int                   worldBlockZ,
@@ -770,7 +811,10 @@ LandformSample sampleLandforms(
     auto const belt = mountainBelt(worldBlockX, worldBlockZ, worldSeed);
     out.ridgeY = belt.ridgeY;
     out.summit = belt.summit;
-    out.beltGorge = cfg.alpineWeight > 0 ? belt.gorge : 0;
+    if (cfg.alpineWeight > 0) {
+        out.belt = belt.profile;
+        out.beltGorge = belt.gorge;
+    }
     // 默认权重对应带内的自然宽度；同比缩放所有配置权重不改变地貌。
     std::optional<ProvinceClimate> localClimate;
     if (noises && sv.count > 1) {
