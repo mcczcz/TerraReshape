@@ -22,6 +22,9 @@ public:
     bool unload();
 
 private:
+#ifdef LL_PLAT_S
+    void enableResourcePack();
+#endif
     ll::mod::NativeMod& mSelf;
 };
 

@@ -14,6 +14,9 @@
       "minecraft:fog_appearance": {
         "fog_identifier": "terrareshape:lava_field"
       },
+      "minecraft:ambient_sounds": {
+        "loop": "terrareshape.ambient.volcanic.loop"
+      },
       "minecraft:precipitation": {
         "ash": 0.03
       }

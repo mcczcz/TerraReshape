@@ -1,5 +1,6 @@
 #include "WorldGen/Overworld/TerrainBiomes.h"
 #include "WorldGen/Overworld/TerrainBiome.h"
+#include "WorldGen/Overworld/SurfaceEcology.h"
 
 #include "Config/ConfigManager.h"
 #include "Core/Noise/Noise.h"
@@ -82,7 +83,7 @@ struct Column {
     Kind surface{Kind::Original};
 };
 
-Kind classifySurface(Column const& c, Config const& cfg);
+Kind classifySurface(Column const& c, Config const& cfg, World const& world);
 
 Column columnAt(World const& world, Snapshot const& cfg, int qx, int qz, Entry const* cached = nullptr) {
     auto terrainAt = [&](int x, int z) { return probeBiomeTerrain(cfg, x, z, world.seed, world.noises); };
@@ -112,7 +113,7 @@ Column columnAt(World const& world, Snapshot const& cfg, int qx, int qz, Entry c
     }
     int const height = estimatePreliminarySurfaceY(entry.offset, entry.factor, world.minY, world.maxY);
     Column column{t, entry, x, z, height, std::hypot(dx, dz), dx * world.windX + dz * world.windZ, caveRegion, arch};
-    column.surface = classifySurface(column, *cfg);
+    column.surface = classifySurface(column, *cfg, world);
     return column;
 }
 
@@ -132,12 +133,10 @@ Kind classifyCave(Column const& c, int y, Config const& cfg, uint64_t seed) {
     return Kind::Original;
 }
 
-Kind classifySurface(Column const& c, Config const& cfg) {
+Kind classifySurface(Column const& c, Config const& cfg, World const& world) {
     auto const& t = c.terrain;
     auto const province = t.province;
     float const altitude = 128.0f * (1.0f + t.offset);
-    float const snow = cfg.decoration.snowLineY + mountainSnowShift(t.rain);
-    float const rock = std::min(static_cast<float>(cfg.decoration.rockLineY), snow - 4);
     bool const gentle = c.slope < 0.6f;
     if (t.lakeShore) {
         switch (t.lakeKind) {
@@ -154,18 +153,26 @@ Kind classifySurface(Column const& c, Config const& cfg) {
     if (province == Landform::Rift && (t.waterY > 0 || altitude < 63)) return Kind::RiftLake;
     if (t.oxbow > 0.15f) return Kind::OxbowWetland;
     if (t.lagoon > 0.2f) return Kind::SaltMarsh;
+    // 缓存列的 Entry 已经修正过温湿度，不能拿来再次计算雪线。只在实际需要垂直分带时读取原始气候。
+    auto const bands = [&] {
+        auto const raw = sampleProvinceClimate(world.noises, world.seed, c.x, c.z);
+        return surfaceEnvironment(cfg.decoration, raw, t.rain).lines;
+    };
+    bool const foothill = province == Landform::Hills || province == Landform::Basin
+                       || province == Landform::Cuesta || province == Landform::Folded;
+    bool const rainBelt = foothill && std::abs(t.rain) > 0.40f && t.wonder == NaturalWonder::None;
     if (t.wonder == NaturalWonder::GlacierValley) {
         if (t.glacier > 0.24f) return Kind::Glacier;
         if (t.moraine > 0.4f) return Kind::MoraineLakes;
-        if (altitude >= snow) return Kind::AlpineCrags;
+        if (altitude >= bands().snow) return Kind::AlpineCrags;
         return gentle ? Kind::AlpineMeadow : Kind::AlpineScree;
     }
     if (t.wonder == NaturalWonder::Mesa && altitude > 145 && gentle) return Kind::Tepui;
     if (t.wonder == NaturalWonder::Sinkholes && altitude < 84 && gentle) return Kind::DolineMeadow;
-    if (t.pass > 0.65f && gentle && altitude > 95 && altitude < snow) return Kind::AlpineMeadow;
+    if (t.pass > 0.65f && gentle && altitude > 95 && altitude < bands().snow) return Kind::AlpineMeadow;
     if (t.crater > 0.25f) return Kind::Caldera;
     if (t.volcanic > 0.58f && gentle) return Kind::LavaField;
-    if ((t.glacier > 0.24f || t.subform == Subform::GlacialValley) && altitude >= rock)
+    if ((t.glacier > 0.24f || t.subform == Subform::GlacialValley) && altitude >= bands().rock)
         return Kind::Glacier;
     if (t.badlands > 0.25f || (province == Landform::Plateau && t.subform == Subform::Badlands))
         return Kind::BadlandsGully;
@@ -187,10 +194,8 @@ Kind classifySurface(Column const& c, Config const& cfg) {
     if (gentle && (t.terrace > 0.25f || (altitude < 95 && t.river >= 0.2f && t.river <= 0.5f)))
         return Kind::Floodplain;
     // 只在前山和山麓的低坡替换植被带，保留河滩、盐湖和高处的垂直分带。
-    bool const foothill = province == Landform::Hills || province == Landform::Basin
-                       || province == Landform::Cuesta || province == Landform::Folded;
-    if (foothill && t.wonder == NaturalWonder::None && t.pass < 0.35f && t.waterY <= 0 && t.river < 0.2f
-        && altitude > 68 && altitude < rock - 22 && c.slope < 0.85f) {
+    if (rainBelt && t.pass < 0.35f && t.waterY <= 0 && t.river < 0.2f
+        && altitude > 68 && altitude < bands().trees - 16 && c.slope < 0.85f) {
         if (t.rain > 0.40f && c.climate.humidity > 0.22f)
             return c.climate.temperature > 0.32f ? Kind::Jungle : Kind::Pine;
         if (t.rain < -0.40f && c.climate.humidity < -0.15f && c.climate.temperature > -0.12f)
@@ -206,17 +211,17 @@ Kind classifySurface(Column const& c, Config const& cfg) {
     }
     switch (province) {
     case Landform::Alpine:
-    case Landform::Folded:
-        if (province == Landform::Alpine && ((altitude >= snow && !gentle) || (altitude >= rock && c.slope > 1.2f)))
-            return Kind::AlpineCrags;
-        if (altitude >= rock && altitude < snow && gentle && c.climate.temperature > -0.35f)
-            return Kind::AlpineMeadow;
-        if (altitude >= rock - 25 && altitude < snow) {
-            if (province == Landform::Alpine && !gentle && c.slope <= 1.2f) return Kind::AlpineScree;
-            if (altitude < rock && c.slope < 1.2f) return Kind::Treeline;
+    case Landform::Folded: {
+        auto const lines = bands();
+        if (altitude >= lines.snow || (altitude >= lines.rock && c.slope > 1.2f)) return Kind::AlpineCrags;
+        if (altitude >= lines.trees) {
+            if (gentle && (altitude < lines.rock || c.climate.temperature > -0.35f)) return Kind::AlpineMeadow;
+            return Kind::AlpineScree;
         }
+        if (altitude >= lines.trees - 16 && c.slope < 1.2f) return Kind::Treeline;
         if (province == Landform::Folded && gentle && t.foldDip < 0 && t.foldRidge < 0.27f) return Kind::FoldedVale;
         break;
+    }
     case Landform::Hills:
     case Landform::Basin:
         if (t.subform == Subform::Moraine || t.moraine > 0.4f) return Kind::MoraineLakes;
@@ -229,7 +234,7 @@ Kind classifySurface(Column const& c, Config const& cfg) {
         if (c.climate.humidity <= 0.12f) return Kind::StoneForest;
         break;
     case Landform::Volcano:
-        if (altitude < rock - 25 && gentle && t.volcanic < 0.3f) return Kind::VolcanicFoothills;
+        if (gentle && t.volcanic < 0.3f && altitude < bands().rock - 25) return Kind::VolcanicFoothills;
         break;
     case Landform::Butte: if (t.variant == 1) return Kind::InselbergSavanna; break;
     default: break;

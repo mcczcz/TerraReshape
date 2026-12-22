@@ -16,6 +16,9 @@
       },
       "minecraft:fog_appearance": {
         "fog_identifier": "terrareshape:treeline"
+      },
+      "minecraft:ambient_sounds": {
+        "loop": "terrareshape.ambient.ridge.loop"
       }
     }
   }

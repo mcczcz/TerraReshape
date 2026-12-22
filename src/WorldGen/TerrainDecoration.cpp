@@ -8,6 +8,7 @@
 #include "WorldGen/Overworld/Hydrology.h"
 #include "WorldGen/Overworld/TerrainVolume.h"
 #include "WorldGen/Overworld/TerrainBiome.h"
+#include "WorldGen/Overworld/SurfaceEcology.h"
 #include "WorldGen/Overworld/Strongholds.h"
 #include "WorldGen/Overworld/Villages.h"
 #include "mc/world/level/BlockVolumeTarget.h"
@@ -447,6 +448,21 @@ struct Palette {
     return list.empty() ? nullptr : list[h % list.size()];
 }
 
+// 与群系边界无关的连续斑块。只在共享的四格采样网上求噪声，树木与林下层共用插值结果。
+struct HabitatPatch {
+    float glade{}, bloom{}, windfall{};
+};
+
+HabitatPatch sampleHabitat(int x, int z, uint64_t seed) {
+    auto field = [&](double scale, uint64_t salt) {
+        return noise::perlin2D(x / scale, z / scale, noise::deriveSeed(seed, salt));
+    };
+    float const opening = field(109, 0xD3A0u) + 0.38f * field(34, 0xD3A1u);
+    return {noise::smoothstep(0.16f, 0.42f, opening),
+            noise::smoothstep(0.06f, 0.34f, field(54, 0xD3A2u)),
+            noise::smoothstep(0.22f, 0.42f, field(82, 0xD3A3u))};
+}
+
 struct ColumnInfo {
     int              y      = 0;
     int              canopy = 0;
@@ -456,7 +472,9 @@ struct ColumnInfo {
     bool             shaded = false;
     bool             water = false;
     int              waterY{};
-    float            dither{}, regionalSnow{};
+    float            dither{};
+    ElevationBands   lines{};
+    HabitatPatch     patch{};
     ProvinceClimate  climate{};
     std::string_view biome;
     Kind kind{Kind::Original};
@@ -484,6 +502,7 @@ struct StrataColumn {
 struct SurfaceSample {
     ProvinceClimate climate{};
     LandformSurfaceProbe probe{};
+    HabitatPatch patch{};
 };
 
 using SurfaceSamples = std::array<SurfaceSample, 25>;
@@ -520,6 +539,7 @@ std::shared_ptr<SurfaceSamples const> surfaceSamplesAt(
             int const qx = chunkX * 4 + i, qz = chunkZ * 4 + j;
             auto& sample = (*samples)[i * 5 + j];
             sample.climate = sampleProvinceClimate(*noises, seed, qx * 4, qz * 4);
+            sample.patch = sampleHabitat(qx * 4, qz * 4, seed);
             if (probeLandforms) {
                 float const offset = noises->computeNoiseValues({qx, qz}).offset;
                 sample.probe = probeLandformSurface(*config, qx * 4, qz * 4, seed, offset, noises);
@@ -643,7 +663,11 @@ protected:
                 for (int i = 0; i < 2; ++i) {
                     for (int j = 0; j < 2; ++j) {
                         float const w = (i ? fx : 1.0f - fx) * (j ? fz : 1.0f - fz);
-                        auto const& [climate, p] = samples[(x / 4 + i) * 5 + z / 4 + j];
+                        auto const& [climate, p, patch] = samples[(x / 4 + i) * 5 + z / 4 + j];
+                        c.patch.glade += w * patch.glade;
+                        c.patch.bloom += w * patch.bloom;
+                        c.patch.windfall += w * patch.windfall;
+                        c.climate.maritime += w * climate.maritime;
                         c.climate.cold += w * climate.cold;
                         c.climate.hotDry += w * climate.hotDry;
                         c.climate.wet += w * climate.wet;
@@ -671,10 +695,9 @@ protected:
                     }
                 }
                 c.probe.dominant = dominantLandform(c.probe.weights);
-                // 雪线只加一次雨影修正，避免又从调整后的干湿指标重复计算。
-                c.regionalSnow = 22 * c.climate.hotDry - 28 * c.climate.cold - 7 * c.climate.wet
-                               + mountainSnowShift(c.probe.rain);
-                c.climate = withMountainRain(c.climate, c.probe.rain);
+                auto const env = surfaceEnvironment(mConfig.decoration, c.climate, c.probe.rain);
+                c.climate = env.climate;
+                c.lines = env.lines;
             }
         }
     }
@@ -687,15 +710,19 @@ protected:
     }
 
     float snowLineAt(int x, int z) const {
-        return mConfig.decoration.snowLineY + col(x, z).regionalSnow
-             + 16.0f * exposureAt(x, z) + 12.0f * col(x, z).dither;
+        auto const& c = col(x, z);
+        return c.lines.snow + 10 * exposureAt(x, z) + 9 * c.dither;
     }
 
     float rockLineAt(int x, int z) const {
-        auto const& climate = col(x, z).climate;
-        float const rock = mConfig.decoration.rockLineY - 19.0f * climate.cold + 13.0f * climate.wet
-                         + 7.0f * climate.hotDry + 10.0f * exposureAt(x, z) + 10.0f * col(x, z).dither;
-        return std::min(rock, snowLineAt(x, z) - 4.0f);
+        auto const& c = col(x, z);
+        return std::min(c.lines.rock + 7 * exposureAt(x, z) + 7 * c.dither, snowLineAt(x, z) - 4);
+    }
+
+    float treeLineAt(int x, int z) const {
+        auto const& c = col(x, z);
+        float const timber = c.lines.trees + 5 * exposureAt(x, z) + 6 * c.dither - 8 * c.probe.pass;
+        return std::min(timber, rockLineAt(x, z) - 4);
     }
 
     bool watersideAt(int x, int z) const {
@@ -846,22 +873,31 @@ private:
             paint(x, y, z, 2, ash, {&p.soil, &p.rock, &p.sand});
             return true;
         }
+        bool const alpine = c.kind == Kind::AlpineMeadow || c.kind == Kind::AlpineScree
+                         || c.kind == Kind::AlpineCrags || c.kind == Kind::Treeline;
+        if (alpine && !c.liquid && slope < 1.5f && y + 1 < mVolume.end && blockAt(x, y + 1, z).isAir()) {
+            // 阴坡凹地先积雪；接近雪线先出现残雪斑，越过雪线后才连片增厚。
+            float const drift = y - snowLineAt(x, z) - 15 * patch - 3 * exposureAt(x, z);
+            if (drift > -4) {
+                int const layer = std::clamp(static_cast<int>((drift + 4) / 3), 0, 6);
+                if (auto* snow = p.snowLayers[layer]) set(x, y + 1, z, *snow);
+            }
+        }
         switch (c.kind) {
         case Kind::AlpineMeadow:
-            cap = p.grassBlock;
-            pool = c.probe.deposits.braid > 0.25f || (slope < 0.4f && std::abs(noiseAt(x, z, 70, 0xD395u)) < 0.018f);
-            if (y >= snowLineAt(x, z) - 15 && exposureAt(x, z) < 0 && patch < -0.16f
-                && y + 1 < mVolume.end && blockAt(x, y + 1, z).isAir() && p.snowLayers[0])
-                set(x, y + 1, z, *p.snowLayers[0]);
+            cap = y > rockLineAt(x, z) + 12 * patch && slope > 0.55f ? p.gravel : p.grassBlock;
+            pool = !c.liquid && y < snowLineAt(x, z) - 16 && (c.probe.deposits.braid > 0.25f
+                || (slope < 0.4f && std::abs(noiseAt(x, z, 70, 0xD395u)) < 0.018f));
             break;
-        case Kind::Treeline: cap = slope > 2 ? p.andesite : patch > 0 ? p.podzol : p.coarseDirt; break;
+        case Kind::Treeline:
+            cap = slope > 2 ? p.andesite : y >= treeLineAt(x, z) + 8 * patch ? p.grassBlock
+                : patch > 0 ? p.podzol : p.coarseDirt;
+            break;
         case Kind::AlpineScree:
             if (curvature(x, z) < -1 && patch < -0.18f) cap = p.moss;
             break; // 其余位置保留行为包的碎石渐变。
         case Kind::AlpineCrags:
             cap = (y + static_cast<int>(patch * 9)) % 11 < 2 ? p.calcite : p.stone;
-            if (!c.liquid && slope < 1.4f && y + 1 < mVolume.end && blockAt(x, y + 1, z).isAir() && p.snowLayers[1])
-                set(x, y + 1, z, *p.snowLayers[1]);
             break;
         case Kind::Glacier:
             cap = patch < -0.23f ? p.blueIce : p.packedIce;
@@ -1160,7 +1196,7 @@ private:
             paint(x, y, z, 2, block, {&mPal.soil, &mPal.rock});
             return;
         }
-        if (probe.dominant == Landform::Basin && slope <= 1 && isSoil) {
+        if (probe.dominant == Landform::Basin && slope <= 1 && isSoil && c.climate.hotDry < 0.4f) {
             auto const* bed = patch > 0.18f ? mPal.clay : mPal.mud;
             paint(x, y, z, 2, bed, {&mPal.soil});
             return;
@@ -1172,7 +1208,7 @@ private:
         float const rock = noise::smoothstep(0.55f, 1.8f, slope) * (std::clamp(dcfg.hillsideRockChance, 0, 100) / 14.0f)
                          + 0.8f * noise::smoothstep(rockY - 24.0f, rockY + 8.0f, altitude)
                          + 0.35f * noise::clamp01(k / 2.0f) - 0.30f * noise::clamp01(-k / 2.0f)
-                         + 0.5f * probe.bare - 0.35f * c.climate.wet
+                         + 0.5f * probe.bare - 0.35f * c.climate.wet + 0.45f * probe.talus
                          + 0.22f * noiseAt(x, z, 28.0, 0xD380u) + 0.10f * noiseAt(x, z, 7.0, 0xD381u);
         float const jitter = (hashAt(x, y, z, 0xD382u) & 255u) / 255.0f - 0.5f;
         int const tier = std::clamp(static_cast<int>(std::floor(rock * 6.0f + 0.6f * jitter)), 0, 6);
@@ -1216,7 +1252,8 @@ public:
                 removeHighTrees(x, z);
                 if (col(x, z).probe.pass > 0.7f) continue;
                 placeBoulder(x, z);
-                if (col(x, z).probe.fracturedRock > 0.18f || col(x, z).kind == Kind::AlpineScree) placeRockfall(x, z);
+                if (col(x, z).probe.fracturedRock > 0.18f || col(x, z).probe.talus > 0.28f
+                    || col(x, z).kind == Kind::AlpineScree) placeRockfall(x, z);
             }
         }
         placeWaterfall();
@@ -1242,12 +1279,15 @@ public:
         if (!c.valid || c.liquid || std::abs(foot.y - 1 - c.y) > 1) return true;
         if (barrenBiome(c.kind) || c.kind == Kind::SaltFlat || c.kind == Kind::AlpineScree
             || c.kind == Kind::AlpineMeadow) return false;
-        if (c.kind != Kind::Tepui && !isHighlandBiome(c.biome) && c.y >= rockLineAt(x, z)) return false;
+        // 两个原版树木入口会先后询问同一棵树。固定脚下坐标抽样，不消耗世界生成随机数。
+        float const keep = canopyRetention(x, z);
+        if (keep < 1 && noise::hashToUnit(hashAt(x, c.y, z, 0xD3A4u)) >= keep) return false;
         return !mPal.barrenTreeBase.contains(blockAt(x, c.y, z));
     }
 
 private:
     ::BlockSource& mRegion;
+    std::optional<std::array<float, 2>> mFallDirection;
 
     [[nodiscard]] ::BlockPos pos(int x, int y, int z) const { return ::BlockPos{mMinX + x, y, mMinZ + z}; }
 
@@ -1384,8 +1424,9 @@ private:
             placeWaterPlants(x, z, c);
             return;
         }
-        if (barrenBiome(c.kind)) return;
-        if (c.valid && !nearBlockedColumn(x, z)) {
+        if (barrenBiome(c.kind) || !c.valid || nearBlockedColumn(x, z)) return;
+        if (c.y >= snowLineAt(x, z) && c.kind != Kind::Tepui) return;
+        {
             auto const roll = hashAt(x, c.y, z, 0xD398u) % 1000;
             Block const* plant{};
             switch (c.kind) {
@@ -1405,7 +1446,8 @@ private:
                 }
                 break;
             case Kind::AlpineMeadow:
-                if (roll < 130 && noiseAt(x, z, 22, 0xD312u) > 0.05f) plant = pickFrom(mPal.alpineFlowers, roll);
+                if (roll < 38 && c.y < treeLineAt(x, z) + 7) plant = mPal.bush;
+                else if (roll < 25 + 210 * c.patch.bloom) plant = pickFrom(mPal.alpineFlowers, roll);
                 break;
             case Kind::Plateau: case Kind::Rift: case Kind::Cuesta: case Kind::InselbergSavanna:
                 if (roll < 65) plant = roll < 32 ? mPal.tallDryGrass : mPal.dryGrass;
@@ -1428,15 +1470,20 @@ private:
             }
             if (plant) { placePlant(x, c.y + 1, z, plant); return; }
         }
-        if (!c.valid || !allowsGrass(c.biome) || nearBlockedColumn(x, z)
-            || (c.y >= snowLineAt(x, z) && c.kind != Kind::Tepui && c.kind != Kind::AlpineMeadow) || groundSlope(x, z) > 2) return;
+        if (!allowsGrass(c.biome) || groundSlope(x, z) > 2) return;
         if (c.y + 1 >= mRegion.getMaxHeight()) return;
         auto const above = pos(x, c.y + 1, z);
         if (!mRegion.getBlock(above).isAir() || !mPal.plantSoil.contains(blockAt(x, c.y, z))) return;
 
         // 连续的疏密斑块跨过区块边界，裸地与灌丛权重再调节当地覆盖率。
         float const patch = noise::smoothstep(-0.28f, 0.32f, noiseAt(x, z, 25.0, 0xD310u));
-        float const density = (1.0f - c.probe.bare) * (1.0f + c.probe.scrub) * noise::lerp(0.08f, 1.9f, patch);
+        bool const forest = woodland(c);
+        bool const meadow = !c.shaded && (containsAny(c.biome, {"plains", "meadow"}) || (forest && c.patch.glade > 0.35f));
+        bool const moist = c.climate.wet > 0.42f && (c.shaded || c.kind == Kind::FoldedVale || c.kind == Kind::Floodplain);
+        float const bloom = meadow ? c.patch.bloom : 0.0f;
+        float const recovery = mConfig.decoration.volcanicSurface ? c.probe.deposits.volcanicSoil : 0.0f;
+        float const density = (1 - c.probe.bare) * (1 + c.probe.scrub) * noise::lerp(0.08f, 1.9f, patch)
+                            * (1 + 1.6f * bloom + 0.8f * recovery + (moist ? 0.6f : 0.0f));
         if (placementRoll(mMinX + x, mMinZ + z, mSeed, c.biomeHash, 0x72u)
             >= mConfig.decoration.lowlandGrassChance * density) return;
 
@@ -1457,7 +1504,15 @@ private:
             plant = mPal.reeds;
         } else if (containsAny(c.biome, {"cherry"}) && roll < 65 && !mPal.petals.empty()) {
             plant = pickFrom(mPal.petals, h >> 8);
-        } else if (containsAny(c.biome, {"savanna"}) && roll < 70 && mPal.dryGrass) {
+        } else if (moist && roll < 65) {
+            plant = roll < 24 ? mPal.mossCarpet : mPal.fern;
+        } else if (forest && !c.shaded && c.patch.glade > 0.12f && c.patch.glade < 0.68f && roll < 35) {
+            plant = c.climate.cold > 0.45f ? mPal.berries : mPal.bush;
+        } else if (bloom > 0.28f && roll < 80 * bloom && !mPal.meadowFlowers.empty()) {
+            float const color = noise::smoothstep(-0.35f, 0.35f, noiseAt(x, z, 40, 0xD312u));
+            size_t const count = mPal.meadowFlowers.size();
+            plant = mPal.meadowFlowers[std::min(static_cast<size_t>(color * count), count - 1)];
+        } else if ((containsAny(c.biome, {"savanna"}) || c.climate.hotDry > 0.54f) && roll < 70 && mPal.dryGrass) {
             plant = mPal.dryGrass;
         } else if (c.shaded && containsAny(c.biome, {"forest", "birch"}) && roll < 60 && !mPal.litter.empty()) {
             plant = pickFrom(mPal.litter, h >> 8);
@@ -1470,11 +1525,6 @@ private:
             plant = mPal.orchid;
         } else if (c.shaded || waterside || swamp || containsAny(c.biome, {"taiga", "jungle"})) {
             if (roll < 70) plant = mPal.fern;
-        } else if (containsAny(c.biome, {"plains", "meadow", "forest", "cherry"}) && roll < 52 && patch > 0.62f
-                   && !mPal.meadowFlowers.empty()) {
-            float const band = noise::smoothstep(-0.35f, 0.35f, noiseAt(x, z, 40.0, 0xD312u));
-            auto const count = mPal.meadowFlowers.size();
-            plant = mPal.meadowFlowers[std::min(static_cast<size_t>(band * count), count - 1)];
         }
         if (plant && plant->canSurvive(mRegion, above)) set(x, c.y + 1, z, *plant);
     }
@@ -1613,6 +1663,32 @@ private:
         return foliage ? blocks.leaves : nullptr;
     }
 
+    static bool woodland(ColumnInfo const& c) {
+        return containsAny(c.biome, {"forest", "birch", "taiga", "grove", "jungle"});
+    }
+
+    static float seaWind(ColumnInfo const& c) {
+        if (c.kind == Kind::SeaCliffs || c.kind == Kind::RockyShore) return 1;
+        float const shore = std::max({c.climate.maritime, c.probe.shorePlatform, c.probe.duneCoast, c.probe.cove});
+        return noise::clamp01(shore) * (1 - noise::smoothstep(69, 100, static_cast<float>(c.y)));
+    }
+
+    // 同时约束原版落树和模组补植，避免林间空地被后一道生成阶段填回去。
+    float canopyRetention(int x, int z) const {
+        auto const& c = col(x, z);
+        float cover = 1 - 0.90f * c.probe.pass;
+        if (c.kind != Kind::Tepui) {
+            float const line = treeLineAt(x, z);
+            cover *= 1 - noise::smoothstep(line - 21, line + 2, static_cast<float>(c.y));
+        }
+        if (woodland(c) && !watersideAt(x, z)) cover *= (1 - c.patch.glade) * (1 - 0.54f * c.patch.windfall);
+        if (mConfig.decoration.volcanicSurface) {
+            auto const& d = c.probe.deposits;
+            cover *= 1 - noise::smoothstep(0.13f, 0.52f, std::max(d.ash, d.lavaFlow));
+        }
+        return noise::clamp01(cover * (1 - 0.48f * seaWind(c)));
+    }
+
     void placeGroveTree() {
         if (mConfig.decoration.groveTreeChance <= 0) return;
         uint32_t const h = chunkHash(0x310);
@@ -1645,7 +1721,7 @@ private:
         int const span = 16 - 2 * margin;
         int const x = margin + h % span, z = margin + noise::rehash(h, 1) % span;
         auto const& c = col(x, z);
-        float const timber = rockLineAt(x, z);
+        float const timber = treeLineAt(x, z);
         int const slope = groundSlope(x, z);
         bool const jungle = containsAny(c.biome, {"jungle"}) || c.kind == Kind::Atoll;
         bool const forest = containsAny(c.biome, {"forest", "birch"});
@@ -1653,6 +1729,7 @@ private:
         bool const savanna = containsAny(c.biome, {"savanna"});
         bool const highland = isRockyBiome(c.biome) || isSteepProvince(c.probe);
         bool const dwarf = c.kind == Kind::Treeline || c.kind == Kind::AlpineMeadow;
+        float const taper = c.kind == Kind::Tepui ? 0.0f : noise::smoothstep(timber - 25, timber, static_cast<float>(c.y));
         bool const shoulder = highland && c.y >= timber - 18 && c.y < snowLineAt(x, z)
             && std::ranges::any_of(directions, [&](auto const& d) {
                 auto const& edge = col(x + 2 * d[0], z + 2 * d[1]);
@@ -1664,25 +1741,29 @@ private:
             || nearBlockedColumn(x, z)) return;
         auto const& surface = blockAt(x, c.y, z);
         if (!mPal.plantSoil.contains(surface) && !(c.kind == Kind::Atoll && mPal.sand.contains(surface)) && !(shoulder && mPal.rock.contains(surface))) return;
-        bool const exposed = dwarf || shoulder || (c.y > timber - 15 && highland);
+        bool const coastal = seaWind(c) > 0.42f && !jungle && !savanna;
+        bool const exposed = dwarf || shoulder || taper > 0.38f || coastal;
         bool const coldFoothill = c.climate.cold > 0.6f && !containsAny(c.biome, {"birch", "flower"})
                                && ((c.probe.dominant == Landform::Hills && forest)
                                    || (c.probe.deposits.fan > 0.24f && !isDryBiome(c.biome)));
-        bool const conifer = exposed || coldFoothill
+        bool const conifer = (exposed && !coastal) || coldFoothill
                           || (containsAny(c.biome, {"taiga", "grove"}) && !containsAny(c.biome, {"cherry", "mangrove"}));
         bool const woods = conifer || forest || jungle;
-        if (!woods && !savanna && !containsAny(c.biome, {"river", "plains", "meadow", "swamp"})) return;
+        if (!woods && !savanna && !coastal && !containsAny(c.biome, {"river", "plains", "meadow", "swamp"})) return;
         if (!conifer && !allowsGrass(c.biome)) return;
-        float const grove = noise::smoothstep(-0.20f, 0.32f, noiseAt(x, z, 84.0, 0xD313u));
-        bool const wetValley = watersideAt(x, z) || containsAny(c.biome, {"river"})
+        int const waterDir = bankDirection(x, z);
+        bool const bank = waterDir >= 0 || c.kind == Kind::Floodplain || c.kind == Kind::OxbowWetland;
+        float const grove = std::max(bank ? 0.72f : 0.0f, noise::smoothstep(-0.20f, 0.32f, noiseAt(x, z, 84.0, 0xD313u)));
+        bool const wetValley = bank || watersideAt(x, z) || containsAny(c.biome, {"river"})
                             || (c.probe.dominant == Landform::Basin && c.climate.wet > 0.45f);
         bool const valley = wetValley || c.probe.deposits.fan > 0.26f || c.probe.talus > 0.20f;
-        if (companion && (savanna || (!valley && !birchGrove) || grove < 0.43f)) return;
+        bool const windfall = woods && !exposed && !jungle && !bank && c.patch.windfall > 0.52f;
+        if (companion && (savanna || (!valley && !birchGrove && !windfall) || grove < 0.43f)) return;
         // 草甸中心稀疏，外围逐渐恢复林冠。火山外坡在积灰带之外恢复林地。
         float const soil = mConfig.decoration.volcanicSurface ? c.probe.deposits.volcanicSoil : 0;
-        float const cover = (1 - 0.94f * c.probe.meadow) * (1 + 2.5f * soil);
+        float const cover = (1 - 0.94f * c.probe.meadow) * (1 + 2.5f * soil) * canopyRetention(x, z);
         float const chance = mConfig.decoration.groveTreeChance * grove * cover * (1 + 0.75f * c.probe.rain)
-                           * (savanna ? 0.65f : (valley || birchGrove ? 2.4f : (woods ? 1.0f : 0.35f)))
+                           * (savanna ? 0.65f : (valley || birchGrove || windfall ? 2.4f : (woods ? 1.0f : 0.35f)))
                            * (shoulder ? 1.0f : 1.0f - c.probe.bare);
         float const density = c.kind == Kind::AlpineMeadow ? 0.07f : c.kind == Kind::DrumlinPasture ? 0.20f : 1.0f;
         if (noise::rehash(h, 2) % 100 >= chance * density) return;
@@ -1703,7 +1784,8 @@ private:
         if (c.kind == Kind::SaltMarsh) blocks = mPal.mangrove;
         if (!blocks.log || !blocks.leaves) return;
         int const baseHeight = kind == TreeKind::Spruce ? 9 : (kind == TreeKind::Birch ? 7 : 6);
-        int const height = exposed ? 6 + noise::rehash(h, 4) % 4 : baseHeight + noise::rehash(h, 4) % 4;
+        int const normalHeight = baseHeight + static_cast<int>(noise::rehash(h, 4) % 4);
+        int const height = std::max(4, normalHeight - static_cast<int>(5 * taper) - (coastal ? 1 : 0));
         auto const [u, v] = windCoords(x, z);
         double const windX = windCoords(x + 1, z).first - u, windZ = windCoords(x, z + 1).first - u;
         size_t const lee = std::abs(windX) > std::abs(windZ) ? (windX > 0 ? 1 : 0) : (windZ > 0 ? 3 : 2);
@@ -1720,12 +1802,13 @@ private:
             return;
         }
         bool const sheltered = slope <= 2 && c.y < timber - 15 && c.probe.bare < 0.25f && c.probe.talus < 0.20f;
-        if (kind == TreeKind::Oak && sheltered && mPal.water) {
-            int const waterDir = bankDirection(x, z);
-            if (waterDir >= 0 && placeStandingTree(x, z, kind, blocks, TreeForm::Willow,
-                                                   height + 4, directions[waterDir])) return;
+        if (exposed && !jungle) {
+            placeStandingTree(x, z, kind, blocks, TreeForm::Windswept, height, dir);
+            return;
         }
-        if (giantCandidate && !c.shaded && sheltered && grove > 0.45f && kind != TreeKind::Birch
+        if (kind == TreeKind::Oak && sheltered && mPal.water && waterDir >= 0
+            && placeStandingTree(x, z, kind, blocks, TreeForm::Willow, height + 4, directions[waterDir])) return;
+        if (giantCandidate && !windfall && !c.shaded && sheltered && grove > 0.45f && kind != TreeKind::Birch
             && (wetValley || (woods && (c.climate.wet > 0.45f || kind == TreeKind::Spruce)))) {
             int const giantHeight = conifer ? 18 + noise::rehash(h, 9) % 15 : (jungle ? 24 : 19) + noise::rehash(h, 9) % 9;
             if (placeStandingTree(x, z, kind, blocks, TreeForm::Giant, giantHeight, dir)) return;
@@ -1741,7 +1824,7 @@ private:
             placeStandingTree(x, z, kind, blocks, TreeForm::Shrub, 3, dir);
             return;
         }
-        if (!exposed && noise::rehash(h, 6) % 11 == 0) {
+        if (noise::rehash(h, 6) % 100 < (windfall ? 74u : 9u)) {
             int const length = 3 + noise::rehash(h, 7) % 2;
             auto const log = ::Block::tryGetFromRegistry(::HashedString{blocks.log->getTypeName()},
                 ::Block::BlockStatesType{{"pillar_axis", std::string(dir[0] ? "x" : "z")}});
@@ -1769,12 +1852,12 @@ private:
         }
         if (kind == TreeKind::Oak && wetValley && sheltered
             && placeStandingTree(x, z, kind, blocks, TreeForm::Spreading, height + 2, dir)) return;
-        if (forest && !exposed && kind != TreeKind::Spruce) {
+        if (forest && kind != TreeKind::Spruce) {
             if (variant < 40 && placeStandingTree(x, z, kind, blocks, TreeForm::Forked, height + 2, dir)) return;
             if (kind == TreeKind::Oak && variant >= 75 && !wetValley
                 && placeStandingTree(x, z, kind, blocks, TreeForm::Spreading, height + 1, dir)) return;
         }
-        placeStandingTree(x, z, kind, blocks, exposed ? TreeForm::Windswept : TreeForm::Upright, height, dir);
+        placeStandingTree(x, z, kind, blocks, TreeForm::Upright, height, dir);
     }
 
     struct TreeVoxel { int x, y, z; ::Block const* block; };
@@ -2090,14 +2173,39 @@ private:
         int const gx = static_cast<int>(std::floor(wx / 32.0)), gz = static_cast<int>(std::floor(wz / 32.0));
         auto const h = noise::cellHash2D(gx, gz, mSeed ^ 0xD460u);
         auto draw = [&](uint32_t n) { return noise::hashToUnit(noise::rehash(h,n)); };
-        if (draw(1) > (c.kind == Kind::AlpineScree ? 1.0f : 0.36f) * std::clamp(mConfig.decoration.screeChance, 0, 100) / 100.0f) return;
-        float const dx = wx - (gx * 32 + 10 + 12 * draw(2)), dz = wz - (gz * 32 + 10 + 12 * draw(3));
+        float const debris = c.kind == Kind::AlpineScree ? 1.0f : noise::clamp01(0.36f + 0.64f * c.probe.talus);
+        if (draw(1) >= debris * std::clamp(mConfig.decoration.screeChance, 0, 100) / 100.0f) return;
+        int const cx = gx * 32 + 10 + static_cast<int>(12 * draw(2));
+        int const cz = gz * 32 + 10 + static_cast<int>(12 * draw(3));
+        int const dx = wx - cx, dz = wz - cz;
+        if (dx * dx + dz * dz >= 100) return;
+        // 32 格网格与区块对齐，一块只需取一次坡向。相邻区块从同一落石中心向下坡展开碎石扇。
+        if (!mFallDirection) {
+            float ax = 0, az = 0;
+            if (mNoises) {
+                auto heightAt = [&](int i, int j) {
+                    return probeBiomeTerrain(mConfigPtr, (cx >> 2) + i, (cz >> 2) + j, mSeed, *mNoises).offset;
+                };
+                ax = heightAt(-2, 0) - heightAt(2, 0);
+                az = heightAt(0, -2) - heightAt(0, 2);
+            }
+            float const len = std::hypot(ax, az);
+            float const angle = draw(6) * 6.2831853f;
+            mFallDirection = len > 0.01f ? std::array{ax / len, az / len} : std::array{std::cos(angle), std::sin(angle)};
+        }
+        auto const [ax, az] = *mFallDirection;
+        float const run = dx * ax + dz * az, side = dz * ax - dx * az;
         float const radius = 3 + 3 * draw(4);
-        // 一块有棱角的大石和下方几块伴生落石共用固定世界中心，只在本列接地的空气中放置。
-        float const body = 1 - std::hypot(dx / radius, dz / (0.82f * radius));
-        float const foot = 1 - std::hypot((dx - radius) / 2.4f, (dz - 1.5f) / 2.0f);
-        float const chips = 1 - std::hypot((dx + 2.5f) / 1.8f, (dz + radius) / 2.3f);
-        int const height = static_cast<int>(std::ceil(std::max({body * (4 + 3 * draw(5)), 2.8f * foot, 1.7f * chips})));
+        float const body = 1 - std::hypot(run / radius, side / (0.82f * radius));
+        float const foot = 1 - std::hypot((run - radius) / 2.4f, (side - 1.5f) / 2.0f);
+        float const chips = 1 - std::hypot((run - 5) / 1.8f, (side + 2.5f) / 2.3f);
+        float fan = 0;
+        if (run > 0 && std::abs(side) < 1.5f + 0.41f * run) {
+            float const spread = 1 - run / 10;
+            float const scatter = noise::hashToUnit(hashAt(x, c.y, z, 0xD461u));
+            if (scatter < spread + 0.22f) fan = 2.6f * spread;
+        }
+        int const height = static_cast<int>(std::ceil(std::max({body * (4 + 3 * draw(5)), 2.8f * foot, 1.7f * chips, fan})));
         if (height <= 0) return;
         auto* stone = (h & 1u) ? mPal.andesite : mPal.cobble;
         if (!stone) stone = mPal.stone;

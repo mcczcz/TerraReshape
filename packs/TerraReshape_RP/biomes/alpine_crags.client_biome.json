@@ -14,6 +14,9 @@
       "minecraft:fog_appearance": {
         "fog_identifier": "terrareshape:alpine_crags"
       },
+      "minecraft:ambient_sounds": {
+        "loop": "terrareshape.ambient.ridge.loop"
+      },
       "minecraft:sky_color": {
         "sky_color": "#9DC0EC"
       }

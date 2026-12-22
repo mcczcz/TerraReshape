@@ -13,6 +13,9 @@
       },
       "minecraft:fog_appearance": {
         "fog_identifier": "terrareshape:rocky_shore"
+      },
+      "minecraft:ambient_sounds": {
+        "loop": "terrareshape.ambient.surf.loop"
       }
     }
   }

@@ -16,6 +16,9 @@
       },
       "minecraft:fog_appearance": {
         "fog_identifier": "terrareshape:folded_vale"
+      },
+      "minecraft:ambient_sounds": {
+        "loop": "terrareshape.ambient.ravine.loop"
       }
     }
   }

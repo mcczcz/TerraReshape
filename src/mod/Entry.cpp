@@ -55,6 +55,9 @@ bool Entry::load() {
 
 bool Entry::enable() {
     getSelf().getLogger().debug("Enabling...");
+#ifdef LL_PLAT_S
+    enableResourcePack();
+#endif
     core::bindLoadedGenerators();
     worldgen::registerOverworldMacroHooks();
     if (!worldgen::enableTerrainBiomes()) {

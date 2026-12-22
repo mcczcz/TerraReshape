@@ -13,6 +13,9 @@
       },
       "minecraft:fog_appearance": {
         "fog_identifier": "terrareshape:sunlit_hall"
+      },
+      "minecraft:ambient_sounds": {
+        "loop": "terrareshape.ambient.cavern.loop"
       }
     }
   }

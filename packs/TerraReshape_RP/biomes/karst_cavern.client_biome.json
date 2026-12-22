@@ -10,6 +10,9 @@
       },
       "minecraft:fog_appearance": {
         "fog_identifier": "terrareshape:karst_cavern"
+      },
+      "minecraft:ambient_sounds": {
+        "loop": "terrareshape.ambient.cavern.loop"
       }
     }
   }

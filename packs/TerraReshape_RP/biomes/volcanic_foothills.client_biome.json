@@ -16,6 +16,9 @@
       },
       "minecraft:fog_appearance": {
         "fog_identifier": "terrareshape:volcanic_foothills"
+      },
+      "minecraft:ambient_sounds": {
+        "loop": "terrareshape.ambient.volcanic.loop"
       }
     }
   }

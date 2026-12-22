@@ -1,0 +1,77 @@
+{
+  "format_version": "1.14.0",
+  "sound_definitions": {
+    "terrareshape.ambient.ridge.loop": {
+      "category": "ambient",
+      "sounds": [
+        {
+          "name": "sounds/terrareshape/ridge",
+          "volume": 0.38
+        }
+      ]
+    },
+    "terrareshape.ambient.ice.loop": {
+      "category": "ambient",
+      "sounds": [
+        {
+          "name": "sounds/terrareshape/ice",
+          "volume": 0.38
+        }
+      ]
+    },
+    "terrareshape.ambient.ravine.loop": {
+      "category": "ambient",
+      "sounds": [
+        {
+          "name": "sounds/terrareshape/ravine",
+          "volume": 0.38
+        }
+      ]
+    },
+    "terrareshape.ambient.volcanic.loop": {
+      "category": "ambient",
+      "sounds": [
+        {
+          "name": "sounds/terrareshape/volcanic",
+          "volume": 0.38
+        }
+      ]
+    },
+    "terrareshape.ambient.marsh.loop": {
+      "category": "ambient",
+      "sounds": [
+        {
+          "name": "sounds/terrareshape/marsh",
+          "volume": 0.38
+        }
+      ]
+    },
+    "terrareshape.ambient.canopy.loop": {
+      "category": "ambient",
+      "sounds": [
+        {
+          "name": "sounds/terrareshape/canopy",
+          "volume": 0.38
+        }
+      ]
+    },
+    "terrareshape.ambient.surf.loop": {
+      "category": "ambient",
+      "sounds": [
+        {
+          "name": "sounds/terrareshape/surf",
+          "volume": 0.38
+        }
+      ]
+    },
+    "terrareshape.ambient.cavern.loop": {
+      "category": "ambient",
+      "sounds": [
+        {
+          "name": "sounds/terrareshape/cavern",
+          "volume": 0.38
+        }
+      ]
+    }
+  }
+}

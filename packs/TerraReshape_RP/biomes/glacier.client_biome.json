@@ -17,6 +17,9 @@
       "minecraft:fog_appearance": {
         "fog_identifier": "terrareshape:glacier"
       },
+      "minecraft:ambient_sounds": {
+        "loop": "terrareshape.ambient.ice.loop"
+      },
       "minecraft:sky_color": {
         "sky_color": "#A8CCF5"
       }

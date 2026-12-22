@@ -17,6 +17,9 @@
       "minecraft:fog_appearance": {
         "fog_identifier": "terrareshape:volcano"
       },
+      "minecraft:ambient_sounds": {
+        "loop": "terrareshape.ambient.volcanic.loop"
+      },
       "minecraft:sky_color": {
         "sky_color": "#A8B0BC"
       },
