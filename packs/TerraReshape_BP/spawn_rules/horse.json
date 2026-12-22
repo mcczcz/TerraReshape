@@ -55,9 +55,23 @@
           }
         ],
         "minecraft:biome_filter": {
-          "test": "has_biome_tag",
-          "operator": "==",
-          "value": "plains"
+          "all_of": [
+            {
+              "test": "has_biome_tag",
+              "operator": "==",
+              "value": "plains"
+            },
+            {
+              "test": "has_biome_tag",
+              "value": "terrareshape:drumlin_pasture",
+              "operator": "not"
+            },
+            {
+              "test": "has_biome_tag",
+              "value": "terrareshape:folded_vale",
+              "operator": "not"
+            }
+          ]
         }
       },
       {
@@ -109,9 +123,18 @@
           }
         ],
         "minecraft:biome_filter": {
-          "test": "has_biome_tag",
-          "operator": "==",
-          "value": "savanna"
+          "all_of": [
+            {
+              "test": "has_biome_tag",
+              "operator": "==",
+              "value": "savanna"
+            },
+            {
+              "test": "has_biome_tag",
+              "value": "terrareshape:stone_forest",
+              "operator": "not"
+            }
+          ]
         }
       },
       {
@@ -165,6 +188,67 @@
         "minecraft:biome_filter": {
           "test": "has_biome_tag",
           "value": "terrareshape:cuesta"
+        }
+      },
+      {
+        "minecraft:spawns_on_surface": {},
+        "minecraft:spawns_on_block_filter": "minecraft:grass_block",
+        "minecraft:brightness_filter": {
+          "min": 7,
+          "max": 15,
+          "adjust_for_weather": false
+        },
+        "minecraft:weight": {
+          "default": 7
+        },
+        "minecraft:herd": [
+          {
+            "min_size": 3,
+            "max_size": 6,
+            "event": "minecraft:make_white"
+          },
+          {
+            "min_size": 3,
+            "max_size": 6,
+            "event": "minecraft:make_creamy"
+          },
+          {
+            "min_size": 3,
+            "max_size": 6,
+            "event": "minecraft:make_chestnut"
+          },
+          {
+            "min_size": 3,
+            "max_size": 6,
+            "event": "minecraft:make_brown"
+          },
+          {
+            "min_size": 3,
+            "max_size": 6,
+            "event": "minecraft:make_black"
+          },
+          {
+            "min_size": 3,
+            "max_size": 6,
+            "event": "minecraft:make_gray"
+          },
+          {
+            "min_size": 3,
+            "max_size": 6,
+            "event": "minecraft:make_darkbrown"
+          }
+        ],
+        "minecraft:biome_filter": {
+          "any_of": [
+            {
+              "test": "has_biome_tag",
+              "value": "terrareshape:drumlin_pasture"
+            },
+            {
+              "test": "has_biome_tag",
+              "value": "terrareshape:folded_vale"
+            }
+          ]
         }
       }
     ]

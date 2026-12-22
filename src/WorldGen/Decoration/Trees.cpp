@@ -53,6 +53,8 @@ bool isLakeVegetation(std::string_view name) {
     }
     if (dx == 0 && dz == 0 && belowTip >= 1) return blocks.log;
     int const radiusSq = dx * dx + dz * dz;
+    if (form == TreeForm::Shrub)
+        return belowTip <= 1 && radiusSq <= 1 + belowTip ? blocks.leaves : nullptr;
     if (kind == TreeKind::Spruce) {
         constexpr int rings[] = {0, 1, 2, 1, 5, 2, 8};
         return belowTip < 7 && radiusSq <= rings[belowTip] ? blocks.leaves : nullptr;
@@ -178,7 +180,7 @@ bool ChunkDecorator::allowsTreeAt(::BlockPos const& foot) {
     auto& c = mCols[idx(x, z)];
     if (!c.valid || c.liquid || std::abs(foot.y - 1 - c.y) > 1) return true;
     if (barrenBiome(c.kind) || c.kind == Kind::SaltFlat || c.kind == Kind::AlpineScree
-        || c.kind == Kind::AlpineMeadow) return false;
+        || c.kind == Kind::AlpineMeadow || c.kind == Kind::StoneForest) return false;
     // 两个原版树木入口会先后询问同一棵树。固定脚下坐标抽样，不消耗世界生成随机数。
     float const keep = canopyRetention(x, z);
     if (keep < 1 && noise::hashToUnit(hashAt(x, c.y, z, 0xD3A4u)) >= keep) return false;
@@ -236,12 +238,26 @@ void ChunkDecorator::tryGroveTree(uint32_t h, bool companion) {
     auto const& c = col(x, z);
     float const timber = treeLineAt(x, z);
     int const slope = groundSlope(x, z);
+    // 石缝里的树冠从岩唇上方展开。高山草甸只在林线附近长出少量矮杉。
+    if (c.kind == Kind::StoneForest || c.kind == Kind::AlpineMeadow) {
+        if (!c.valid || c.liquid || c.shaded || nearBlockedColumn(x, z)
+            || !mPal.plantSoil.contains(blockAt(x, c.y, z))) return;
+        bool const alpine = c.kind == Kind::AlpineMeadow;
+        if (alpine ? (companion || slope > 1 || c.y > timber + 12 || c.y >= snowLineAt(x, z)
+                      || c.probe.pass > 0.6f) : !inRockCleft(x, z)) return;
+        if (noise::rehash(h, 2) % 100 >= mConfig.decoration.groveTreeChance * (alpine ? 0.35f : 1.5f)) return;
+        auto const blocks = alpine ? mPal.spruce : mPal.oak;
+        if (blocks.log && blocks.leaves)
+            placeStandingTree(x, z, alpine ? TreeKind::Spruce : TreeKind::Oak, blocks,
+                              alpine ? TreeForm::Windswept : TreeForm::Shrub, 4 + (h >> 16) % 2, directions[h % 4]);
+        return;
+    }
     bool const jungle = containsAny(c.biome, {"jungle"}) || c.kind == Kind::Atoll;
     bool const forest = containsAny(c.biome, {"forest", "birch"});
     bool const birchGrove = containsAny(c.biome, {"birch"});
     bool const savanna = containsAny(c.biome, {"savanna"});
     bool const highland = isRockyBiome(c.biome) || isSteepProvince(c.probe);
-    bool const dwarf = c.kind == Kind::Treeline || c.kind == Kind::AlpineMeadow;
+    bool const dwarf = c.kind == Kind::Treeline;
     float const taper = c.kind == Kind::Tepui ? 0.0f : noise::smoothstep(timber - 25, timber, static_cast<float>(c.y));
     bool const shoulder = highland && c.y >= timber - 18 && c.y < snowLineAt(x, z)
         && std::ranges::any_of(directions, [&](auto const& d) {
@@ -265,20 +281,21 @@ void ChunkDecorator::tryGroveTree(uint32_t h, bool companion) {
     if (!woods && !savanna && !coastal && !containsAny(c.biome, {"river", "plains", "meadow", "swamp"})) return;
     if (!conifer && !allowsGrass(c.biome)) return;
     int const waterDir = bankDirection(x, z);
-    bool const bank = waterDir >= 0 || c.kind == Kind::Floodplain || c.kind == Kind::OxbowWetland;
+    bool const bank = waterDir >= 0 || c.kind == Kind::OxbowWetland;
+    bool const fertile = c.kind == Kind::VolcanicFoothills && &surface == mPal.grassBlock;
     float const grove = std::max(bank ? 0.72f : 0.0f, noise::smoothstep(-0.20f, 0.32f, noiseAt(x, z, 84.0, 0xD313u)));
     bool const wetValley = bank || watersideAt(x, z) || containsAny(c.biome, {"river"})
                         || (c.probe.dominant == Landform::Basin && c.climate.wet > 0.45f);
     bool const valley = wetValley || c.probe.deposits.fan > 0.26f || c.probe.talus > 0.20f;
     bool const windfall = woods && !exposed && !jungle && !bank && c.patch.windfall > 0.52f;
-    if (companion && (savanna || (!valley && !birchGrove && !windfall) || grove < 0.43f)) return;
+    if (companion && (savanna || (!valley && !birchGrove && !windfall && !fertile) || grove < 0.43f)) return;
     // 草甸中心稀疏，外围逐渐恢复林冠。火山外坡在积灰带之外恢复林地。
     float const soil = mConfig.decoration.volcanicSurface ? c.probe.deposits.volcanicSoil : 0;
     float const cover = (1 - 0.94f * c.probe.meadow) * (1 + 2.5f * soil) * canopyRetention(x, z);
     float const chance = mConfig.decoration.groveTreeChance * grove * cover * (1 + 0.75f * c.probe.rain)
-                       * (savanna ? 0.65f : (valley || birchGrove || windfall ? 2.4f : (woods ? 1.0f : 0.35f)))
+                       * (savanna ? 0.65f : (valley || birchGrove || windfall || fertile ? 2.4f : (woods ? 1.0f : 0.35f)))
                        * (shoulder ? 1.0f : 1.0f - c.probe.bare);
-    float const density = c.kind == Kind::AlpineMeadow ? 0.07f : c.kind == Kind::DrumlinPasture ? 0.20f : 1.0f;
+    float const density = c.kind == Kind::DrumlinPasture ? 0.20f : c.kind == Kind::Floodplain && bank ? 1.6f : 1.0f;
     if (noise::rehash(h, 2) % 100 >= chance * density) return;
 
     TreeKind kind = TreeKind::Oak;
@@ -464,7 +481,8 @@ bool ChunkDecorator::placeStandingTree(int x, int z, TreeKind kind, TreeBlocks b
                 if (dy == 1 && material == blocks.log) {
                     if (!base.valid || base.liquid || base.y < c.y - 4 || base.y > c.y + 2) return false;
                     auto const& soil = blockAt(px, base.y, pz);
-                    if (!mPal.plantSoil.contains(soil) && !(exposed && mPal.rock.contains(soil))) return false;
+                    if (!mPal.plantSoil.contains(soil) && !(exposed && mPal.rock.contains(soil))
+                        && !(c.kind == Kind::Atoll && mPal.sand.contains(soil))) return false;
                     for (int y = base.y + 1; y <= c.y; ++y) {
                         if (!acceptsRoot(px, y, pz)) return false;
                         tree.push_back({px, y, pz, material});

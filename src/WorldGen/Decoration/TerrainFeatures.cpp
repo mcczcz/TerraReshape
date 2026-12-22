@@ -122,6 +122,21 @@ void ChunkDecorator::placeBoulder(int x, int z) {
     int const size = 2 + noise::rehash(h, 2) % 3;
     float const d = std::hypot(static_cast<float>(wx - cx), static_cast<float>(wz - cz)) / (0.5f * size);
     if (d >= 1.0f) return;
+    if (c.kind == Kind::LavaField && mConfig.decoration.volcanicSurface) {
+        if (nearBlockedColumn(x, z) || c.shaded || groundSlope(x, z) > 1) return;
+        auto const* base = &blockAt(x, c.y, z);
+        if (base != mPal.basalt && base != mPal.blackstone && base != mPal.coarseDirt) return;
+        // 每簇共用中心和高度趋势，冷却的外缘偶尔保留一截枯树干。
+        bool const snag = (h >> 10) % 4 == 0;
+        if (snag && (d > 0 || static_cast<int>((h >> 16) % 100) >= mConfig.decoration.groveTreeChance)) return;
+        if (!snag && (base == mPal.coarseDirt || noiseAt(x, z, 45, 0xD3B0u) < 0.05f)) return;
+        auto const* material = snag ? mPal.oak.log : mPal.basalt;
+        int const height = 2 + static_cast<int>((1 - d) * size) + hashAt(x, c.y, z, 0xD3B1u) % 2;
+        if (!material || c.y + height >= mRegion.getMaxHeight()) return;
+        for (int dy = 1; dy <= height; ++dy) if (!blockAt(x, c.y + dy, z).isAir()) return;
+        for (int dy = 1; dy <= height; ++dy) set(x, c.y + dy, z, *material);
+        return;
+    }
     // 半径最多两格，中心最近的 4 格采样点必落在本区块的共享网格内。
     int const i = (cx - mMinX + 2) / 4;
     int const j = (cz - mMinZ + 2) / 4;
@@ -206,7 +221,9 @@ void ChunkDecorator::decorateBreach(BreachSite const& site) {
                 ::ChunkLocalHeight{static_cast<short>(site.hallY - mMinY)}, static_cast<uchar>(z)});
             bool const sunlit = customBiome(hallBiome.mHash->getString()) == Kind::SunlitHall;
             bool const pool = site.waterfall && mPal.water && landing <= 4.5f;
-            bool const decorate = radius < 0.96f && (pool || roll % 4 == 0);
+            bool const lush = sunlit && mConfig.decoration.lowlandGrassChance > 0
+                && (landing < 8 || noiseAt(x, z, 14, 0xD3B2u) > 0);
+            bool const decorate = radius < 0.96f && (pool || roll % (lush ? 2 : 4) == 0);
             if (!decorate && !mConfig.decoration.strataBands) continue;
             auto const strata = mConfig.decoration.strataBands ? strataAt(x, z) : StrataColumn{};
             for (int y = bottom; y <= top; ++y) {
@@ -226,7 +243,9 @@ void ChunkDecorator::decorateBreach(BreachSite const& site) {
                         set(x, y, z, *mPal.water);
                     } else if (mPal.moss) {
                         set(x, y, z, *mPal.moss);
-                        if (sunlit && roll % 13 == 0) placePlant(x, y + 1, z, mPal.azalea);
+                        if (lush && site.waterfall && landing < 7) placePlant(x, y + 1, z, mPal.dripleaf);
+                        else if (sunlit && roll % 13 == 0) placePlant(x, y + 1, z, mPal.azalea);
+                        else if (lush && roll % 3 == 0) placePlant(x, y + 1, z, mPal.mossCarpet);
                         else if (sunlit && roll % 17 == 0) placePlant(x, y + 1, z, mPal.dripleaf);
                     }
                 } else if (y > site.hallY && roll % 20 == 0 && mPal.berryVine && blockAt(x, y - 1, z).isAir()) {

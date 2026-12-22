@@ -89,6 +89,7 @@ struct LandformSurfaceProbe {
     float    volcanic   = 0.0f;
     float    crater     = 0.0f;
     float    glacier    = 0.0f;
+    float    crevasse   = 0.0f;
     float    badlands   = 0.0f;
     float    moraine    = 0.0f;
     float    meadow     = 0.0f;

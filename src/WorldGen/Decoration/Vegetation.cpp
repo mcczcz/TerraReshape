@@ -29,18 +29,21 @@ void ChunkDecorator::placePlant(int x, int y, int z, ::Block const* plant) {
 
 void ChunkDecorator::placeCliffVines(int x, int z) {
     auto const& c = col(x, z);
+    bool const humid = c.kind == Kind::DolineMeadow || c.kind == Kind::Tepui || c.kind == Kind::VolcanicIsle;
+    int const drop = humid ? 3 : 4;
     if (barrenBiome(c.kind) || !c.valid || c.liquid || c.y >= snowLineAt(x, z) || c.probe.volcanic > 0.35f
-        || nearBlockedColumn(x, z) || (!c.shaded && c.climate.wet < 0.4f)
-        || groundSlope(x, z) < 4 || noiseAt(x, z, 13.0, 0xD320u) < 0.05f) return;
+        || nearBlockedColumn(x, z) || (!humid && !c.shaded && c.climate.wet < 0.4f)
+        || groundSlope(x, z) < drop || noiseAt(x, z, 13.0, 0xD320u) < (humid ? -0.18f : 0.05f)) return;
     uint32_t const h = hashAt(x, c.y, z, 0xD321u);
-    if (static_cast<int>(h % 100) >= mConfig.decoration.lowlandGrassChance * 2) return;
+    if (static_cast<int>(h % 100) >= mConfig.decoration.lowlandGrassChance * (humid ? 5 : 2)) return;
     for (int i = 0; i < 4; ++i) {
         int const nx = x + directions[i][0], nz = z + directions[i][1];
-        if (nx < 0 || nx >= 16 || nz < 0 || nz >= 16 || c.y - col(nx, nz).y < 4) continue;
+        if (nx < 0 || nx >= 16 || nz < 0 || nz >= 16 || c.y - col(nx, nz).y < drop) continue;
         auto const* vine = mPal.wallVines[i];
-        int const length = 2 + noise::rehash(h, i) % 6;
+        int const length = humid ? 4 + noise::rehash(h, i) % 10 : 2 + noise::rehash(h, i) % 6;
         for (int y = c.y - 1; y >= c.y - length && y > col(nx, nz).y; --y) {
-            if (!vine || !mPal.rock.contains(blockAt(x, y, z)) || !blockAt(nx, y, nz).isAir()
+            auto const& support = blockAt(x, y, z);
+            if (!vine || (!mPal.rock.contains(support) && !(humid && mPal.soil.contains(support))) || !blockAt(nx, y, nz).isAir()
                 || !vine->canSurvive(mRegion, pos(nx, y, nz))) break;
             set(nx, y, nz, *vine);
         }
@@ -67,7 +70,7 @@ void ChunkDecorator::placeWaterPlants(int x, int z, ColumnInfo const& c) {
     Block const* plant{};
     switch (c.kind) {
     case Kind::AbyssalTrench: {
-        if (roll % 11 != 0 || !mPal.lichen) return;
+        if (!mPal.lichen || roll % (noiseAt(x, z, 18, 0xD3B3u) > 0.14f ? 4 : 23) != 0) return;
         int y = c.waterY;
         while (y > mMinY && &blockAt(x, y, z) == mPal.water) --y;
         if (&blockAt(x, y, z) == mPal.deepslate && y < c.waterY) {
@@ -76,20 +79,30 @@ void ChunkDecorator::placeWaterPlants(int x, int z, ColumnInfo const& c) {
         }
         return;
     }
-    case Kind::Basin: case Kind::OxbowWetland:
+    case Kind::Basin:
         if (roll % 17 == 0) placePlant(x, c.waterY + 1, z, mPal.lily);
         return;
-    case Kind::Atoll: plant = roll % 3 == 0 ? mPal.pickle : mPal.seagrass; break;
-    case Kind::RockyShore: plant = roll % 4 == 0 ? mPal.kelp : mPal.seagrass; break;
-    case Kind::SaltMarsh: case Kind::CirqueTarn: plant = mPal.seagrass; break;
+    case Kind::OxbowWetland: case Kind::DolineMeadow: case Kind::Tepui:
+        if (roll % 6 == 0 && noiseAt(x, z, 16, 0xD3B4u) > -0.1f)
+            placePlant(x, c.waterY + 1, z, mPal.lily);
+        return;
+    case Kind::Atoll: case Kind::RockyShore: case Kind::SaltMarsh: case Kind::CirqueTarn:
+    case Kind::MoraineLakes: case Kind::RiftLake: case Kind::Fjord: case Kind::VolcanicIsle: break;
     default: return;
     }
-    if (!plant || roll % 9 != 0) return;
+    if (roll % 9 != 0) return;
     int y = c.waterY;
     while (y > mMinY && y > c.waterY - 12 && &blockAt(x, y, z) == mPal.water) --y;
-    if (y < c.waterY && (mPal.ground.contains(blockAt(x, y, z))
-            || std::ranges::find(mPal.corals, &blockAt(x, y, z)) != mPal.corals.end())
-        && plant->canSurvive(mRegion, pos(x, y + 1, z))) {
+    auto const* bed = &blockAt(x, y, z);
+    bool const reef = std::ranges::find(mPal.corals, bed) != mPal.corals.end();
+    if (y == c.waterY || (!reef && !mPal.ground.contains(*bed)) || bed == mPal.magma) return;
+    // 落点和物种分开抽取，避免能通过九分之一筛选的环礁落点全变成海泡菜。
+    auto const species = noise::rehash(roll, 1);
+    bool const kelpCoast = c.kind == Kind::RockyShore || c.kind == Kind::Fjord;
+    if (c.kind == Kind::Atoll && (reef || species % 4 == 0)) plant = mPal.pickle;
+    else if (kelpCoast && c.waterY - y >= 3 && species % 2 == 0) plant = mPal.kelp;
+    else plant = mPal.seagrass;
+    if (plant && plant->canSurvive(mRegion, pos(x, y + 1, z))) {
         set(x, y + 1, z, *plant);
         mRegion.setExtraBlockSimple(pos(x, y + 1, z), *mPal.water);
     }
@@ -101,13 +114,23 @@ void ChunkDecorator::placeVegetation(int x, int z) {
         placeWaterPlants(x, z, c);
         return;
     }
-    if (barrenBiome(c.kind) || !c.valid || nearBlockedColumn(x, z)) return;
+    if (!c.valid || nearBlockedColumn(x, z)) return;
     if (c.y >= snowLineAt(x, z) && c.kind != Kind::Tepui) return;
-    {
-        auto const roll = hashAt(x, c.y, z, 0xD398u) % 1000;
+    if (c.kind != Kind::Original) {
+        auto const* soil = &blockAt(x, c.y, z);
+        auto const h = hashAt(x, c.y, z, 0xD398u);
+        auto const roll = h % 1000;
+        auto const variant = noise::rehash(h, 1);
+        if (c.kind == Kind::LavaField && mConfig.decoration.volcanicSurface && soil == mPal.coarseDirt && roll < 90)
+            placePlant(x, c.y + 1, z, roll < 30 ? mPal.deadBush : mPal.dryGrass);
+        if (barrenBiome(c.kind)) return;
         Block const* plant{};
         switch (c.kind) {
         case Kind::Butte: case Kind::BadlandsGully:
+            if (c.kind == Kind::BadlandsGully && soil == mPal.coarseDirt) {
+                if (roll < 110) plant = roll < 32 ? mPal.deadBush : mPal.dryGrass;
+                break;
+            }
             if (roll < 16 && mPal.cactus && c.y + 3 < mRegion.getMaxHeight()) {
                 int const height = 1 + roll % 3;
                 for (int i = 1; i <= height; ++i) placePlant(x, c.y + i, z, mPal.cactus);
@@ -122,25 +145,67 @@ void ChunkDecorator::placeVegetation(int x, int z) {
                 return;
             }
             break;
-        case Kind::AlpineMeadow:
-            if (roll < 38 && c.y < treeLineAt(x, z) + 7) plant = mPal.bush;
-            else if (roll < 25 + 210 * c.patch.bloom) plant = pickFrom(mPal.alpineFlowers, roll);
+        case Kind::AlpineMeadow: case Kind::FoldedVale: case Kind::VolcanicFoothills: {
+            if (soil != mPal.grassBlock || c.shaded) break;
+            bool const alpine = c.kind == Kind::AlpineMeadow;
+            float const flowers = c.kind == Kind::FoldedVale ? 0.55f : 1.0f;
+            if (roll < mConfig.decoration.lowlandGrassChance * flowers * (2 + 32 * c.patch.bloom)) {
+                auto const& palette = alpine ? mPal.alpineFlowers : mPal.meadowFlowers;
+                float const hue = noise::smoothstep(-0.38f, 0.38f, noiseAt(x, z, 32, 0xD3B6u));
+                if (!palette.empty()) plant = variant % 6 == 0 ? pickFrom(palette, variant >> 8)
+                    : palette[std::min(palette.size() - 1, static_cast<size_t>(hue * palette.size()))];
+            } else if (alpine && roll > 970 && c.y < treeLineAt(x, z) + 7) plant = mPal.bush;
             break;
-        case Kind::Plateau: case Kind::Rift: case Kind::Cuesta: case Kind::InselbergSavanna:
+        }
+        case Kind::DrumlinPasture:
+            if (roll < 180) plant = curvature(x, z) < -0.2f && roll < 45 ? mPal.bush : mPal.shortGrass;
+            break;
+        case Kind::InselbergSavanna:
+            if (soil == mPal.grassBlock && roll < 80 + 170 * c.climate.hotDry)
+                plant = watersideAt(x, z) ? mPal.shortGrass : variant % 3 == 0 ? mPal.tallDryGrass : mPal.dryGrass;
+            break;
+        case Kind::Plateau: case Kind::Rift: case Kind::Cuesta:
             if (roll < 65) plant = roll < 32 ? mPal.tallDryGrass : mPal.dryGrass;
             break;
-        case Kind::SaltFlat: if (c.probe.deposits.playa < 0.25f && roll < 12) plant = mPal.deadBush; break;
-        case Kind::AlpineScree: case Kind::Volcano: if (roll < 16) plant = mPal.dryGrass; break;
-        case Kind::DuneCoast: plant = roll < 26 ? mPal.tallDryGrass : roll < 80 ? mPal.dryGrass : roll < 84 ? mPal.deadBush : nullptr; break;
-        case Kind::BrokenHills: case Kind::Tepui: case Kind::DolineMeadow:
-            if (roll < 65) plant = roll < 22 ? mPal.floweringAzalea : mPal.azalea;
-            else if (roll < 94) plant = c.kind == Kind::BrokenHills ? mPal.berries : mPal.mossCarpet;
-            else if (roll < 104 && watersideAt(x, z)) plant = mPal.dripleaf;
+        case Kind::SaltFlat:
+            if (soil == mPal.coarseDirt && roll < 16) placePlant(x, c.y + 1, z, roll < 10 ? mPal.deadBush : mPal.dryGrass);
+            return;
+        case Kind::AlpineScree:
+            if (soil == mPal.moss && roll < 240) plant = roll < 70 ? mPal.fern : mPal.mossCarpet;
+            else if (roll < 16) plant = mPal.dryGrass;
+            break;
+        case Kind::Volcano: if (roll < 16) plant = mPal.dryGrass; break;
+        case Kind::DuneCoast:
+            if (c.y >= 66) plant = roll < 26 ? mPal.tallDryGrass : roll < 80 ? mPal.dryGrass : roll < 84 ? mPal.deadBush : nullptr;
+            break;
+        case Kind::StoneForest:
+            if (mPal.plantSoil.contains(*soil) && inRockCleft(x, z) && roll < 320)
+                placePlant(x, c.y + 1, z, roll < 80 ? mPal.azalea : mPal.bush);
+            else if (roll < 28) placePlant(x, c.y + 1, z, mPal.dryGrass);
+            return;
+        case Kind::BrokenHills:
+            if (roll < 60 + 180 * c.probe.scrub || (curvature(x, z) < -0.25f && roll < 190))
+                plant = variant % 3 == 0 ? mPal.berries : variant % 2 == 0 ? mPal.azalea : mPal.bush;
+            break;
+        case Kind::Tepui: case Kind::DolineMeadow:
+            if (watersideAt(x, z) && roll < 140) plant = mPal.dripleaf;
+            else if (roll < 65) plant = roll < 22 ? mPal.floweringAzalea : mPal.azalea;
+            else if (roll < (c.kind == Kind::DolineMeadow ? 390u : 260u))
+                plant = variant % 4 == 0 ? mPal.fern : mPal.mossCarpet;
+            break;
+        case Kind::VolcanicIsle:
+            if (soil == mPal.grassBlock && roll < 180)
+                plant = c.shaded ? mPal.fern : roll < 50 ? mPal.bush : mPal.shortGrass;
             break;
         case Kind::SeaCliffs:
-            if (roll < 52) plant = roll < 36 ? mPal.bush : pickFrom(mPal.petals, roll);
+            if (roll < 52 + 110 * c.patch.bloom) plant = roll < 36 ? mPal.bush : pickFrom(mPal.petals, variant);
             break;
-        case Kind::Treeline: case Kind::MoraineLakes: case Kind::Folded:
+        case Kind::Treeline: case Kind::MoraineLakes: case Kind::Fjord: case Kind::CirqueTarn:
+            if (c.shaded || watersideAt(x, z)) {
+                if (roll < 170) plant = roll < 100 ? mPal.mossCarpet : mPal.fern;
+            } else if (roll < 46 && c.kind != Kind::CirqueTarn) plant = mPal.berries;
+            break;
+        case Kind::Folded:
             if (roll < 72) plant = roll < 35 ? mPal.berries : mPal.mossCarpet;
             break;
         default: break;
@@ -156,13 +221,17 @@ void ChunkDecorator::placeVegetation(int x, int z) {
     float const patch = noise::smoothstep(-0.28f, 0.32f, noiseAt(x, z, 25.0, 0xD310u));
     bool const forest = woodland(c);
     bool const meadow = !c.shaded && (containsAny(c.biome, {"plains", "meadow"}) || (forest && c.patch.glade > 0.35f));
-    bool const moist = c.climate.wet > 0.42f && (c.shaded || c.kind == Kind::FoldedVale || c.kind == Kind::Floodplain);
+    bool const riparian = c.kind == Kind::Floodplain || c.kind == Kind::OxbowWetland
+                       || c.kind == Kind::SaltMarsh || c.kind == Kind::RiftLake;
+    bool const moist = riparian || (c.climate.wet > 0.42f && (c.shaded || c.kind == Kind::FoldedVale));
     float const bloom = meadow ? c.patch.bloom : 0.0f;
-    float const recovery = mConfig.decoration.volcanicSurface ? c.probe.deposits.volcanicSoil : 0.0f;
+    float const recovery = mConfig.decoration.volcanicSurface
+        ? std::max(c.kind == Kind::VolcanicFoothills ? 1.0f : 0.0f, c.probe.deposits.volcanicSoil) : 0.0f;
     float const density = (1 - c.probe.bare) * (1 + c.probe.scrub) * noise::lerp(0.08f, 1.9f, patch)
                         * (1 + 1.6f * bloom + 0.8f * recovery + (moist ? 0.6f : 0.0f));
+    float const cover = riparian && watersideAt(x, z) ? std::max(density, 3.5f) : density;
     if (placementRoll(mMinX + x, mMinZ + z, mSeed, c.biomeHash, 0x72u)
-        >= mConfig.decoration.lowlandGrassChance * density) return;
+        >= mConfig.decoration.lowlandGrassChance * cover) return;
 
     auto const h = hashAt(x, c.y, z, 0xD311u);
     auto const roll = h % 100;
@@ -177,7 +246,7 @@ void ChunkDecorator::placeVegetation(int x, int z) {
     bool const swamp = containsAny(c.biome, {"swamp", "mangrove"});
     if ((waterside || (swamp && watersideAt(x, z))) && roll < 20 && mPal.fireflyBush) {
         plant = mPal.fireflyBush;
-    } else if (waterside && roll < 55) {
+    } else if (waterside && roll < (riparian ? 88u : 55u)) {
         plant = mPal.reeds;
     } else if (containsAny(c.biome, {"cherry"}) && roll < 65 && !mPal.petals.empty()) {
         plant = pickFrom(mPal.petals, h >> 8);

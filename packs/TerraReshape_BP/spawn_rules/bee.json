@@ -65,16 +65,8 @@
           "max_size": 1
         },
         "minecraft:biome_filter": {
-          "any_of": [
-            {
-              "test": "has_biome_tag",
-              "value": "terrareshape:alpine_meadow"
-            },
-            {
-              "test": "has_biome_tag",
-              "value": "terrareshape:volcanic_foothills"
-            }
-          ]
+          "test": "has_biome_tag",
+          "value": "terrareshape:volcanic_foothills"
         }
       }
     ]

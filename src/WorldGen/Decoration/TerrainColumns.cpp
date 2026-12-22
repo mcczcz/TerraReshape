@@ -119,6 +119,7 @@ void TerrainColumns::sampleEnvironment(int x, int z, ColumnInfo& c) {
             c.probe.volcanic += w * p.volcanic;
             c.probe.crater += w * p.crater;
             c.probe.glacier += w * p.glacier;
+            c.probe.crevasse += w * p.crevasse;
             c.probe.badlands += w * p.badlands;
             c.probe.moraine += w * p.moraine;
             c.probe.meadow += w * p.meadow;

@@ -149,20 +149,27 @@ private:
                 || (slope < 0.4f && std::abs(noiseAt(x, z, 70, 0xD395u)) < 0.018f));
             break;
         case Kind::Treeline:
-            cap = slope > 2 ? p.andesite : y >= treeLineAt(x, z) + 8 * patch ? p.grassBlock
+            cap = slope > 2 ? p.andesite : c.patch.glade > 0.35f || y >= treeLineAt(x, z) + 8 * patch ? p.grassBlock
                 : patch > 0 ? p.podzol : p.coarseDirt;
             break;
         case Kind::AlpineScree:
-            if (curvature(x, z) < -1 && patch < -0.18f) cap = p.moss;
+            if (!c.liquid && curvature(x, z) < -0.3f && patch < -0.08f && y < snowLineAt(x, z)) cap = p.moss;
             break; // 其余位置保留行为包的碎石渐变。
         case Kind::AlpineCrags:
             cap = (y + static_cast<int>(patch * 9)) % 11 < 2 ? p.calcite : p.stone;
+            if (!c.liquid && curvature(x, z) < -0.6f && lowestNeighbor(x, z) >= y && y >= snowLineAt(x, z))
+                cap = p.snow;
             break;
-        case Kind::Glacier:
-            cap = patch < -0.23f ? p.blueIce : p.packedIce;
-            if (!c.liquid && patch > -0.05f && p.snowLayers[1] && y + 1 < mVolume.end && blockAt(x, y + 1, z).isAir())
+        case Kind::Glacier: {
+            // 沿冰谷已有的下切带露出蓝冰，冰舌低处的封闭洼地接住融水。
+            bool const crack = c.probe.crevasse > 0.20f || (curvature(x, z) < -0.5f && patch < 0);
+            cap = crack || patch < -0.23f ? p.blueIce : p.packedIce;
+            pool = y < snowLineAt(x, z) && (crack || patch < -0.32f)
+                && y > mVolume.bottom && p.ground.contains(blockAt(x, y - 1, z));
+            if (!c.liquid && !crack && patch > -0.05f && p.snowLayers[1] && y + 1 < mVolume.end && blockAt(x, y + 1, z).isAir())
                 set(x, y + 1, z, *p.snowLayers[1]);
             break;
+        }
         case Kind::Alpine:
             if (c.probe.glacier > 0.06f && c.probe.glacier < 0.24f && slope < 1.2f) {
                 cap = patch > 0.1f ? p.cobble : p.gravel;
@@ -170,7 +177,10 @@ private:
                 break;
             }
             return false;
-        case Kind::CirqueTarn: cap = c.water && patch < 0 ? p.clay : p.gravel; break;
+        case Kind::CirqueTarn:
+            cap = c.water ? (patch < 0 ? p.clay : p.gravel)
+                : slope < 0.9f && watersideAt(x, z) && patch < 0.12f ? p.moss : p.gravel;
+            break;
         case Kind::FoldedVale: case Kind::Floodplain:
             cap = c.water ? p.clay : p.grassBlock;
             if (!c.water) paint(x, y - 1, z, 2, patch > 0 ? p.duneSand : p.clay, {&p.soil, &p.rock});
@@ -182,7 +192,7 @@ private:
         case Kind::Tepui: cap = patch > 0.05f ? p.grassBlock : p.moss; pool = patch < -0.30f; break;
         case Kind::BadlandsGully:
             if (!c.liquid && sediment.wash > 0.18f) {
-                cap = patch < 0 ? p.gravel : p.redSand;
+                cap = slope < 0.8f && patch < -0.14f ? p.coarseDirt : patch < 0 ? p.gravel : p.redSand;
             } else if (mConfig.decoration.strataBands && c.probe.talus > 0.12f && slope > 1) {
                 paintStrata(x, z, y, std::max(mVolume.bottom, lowestNeighbor(x, z) + 1));
             }
@@ -191,18 +201,25 @@ private:
         case Kind::DolineMeadow:
             cap = slope > 2 ? p.stone : patch < -0.12f ? p.clay : p.moss;
             pool = patch < -0.26f; break;
-        case Kind::StoneForest: cap = slope > 1.2f || patch > 0.17f ? p.stone : patch < 0 ? p.grassBlock : p.coarseDirt; break;
+        case Kind::StoneForest:
+            cap = inRockCleft(x, z) && !c.liquid ? p.coarseDirt
+                : slope > 1.2f || patch > 0.17f ? p.stone : patch < 0 ? p.grassBlock : p.coarseDirt;
+            break;
         case Kind::SaltFlat: {
             auto const cells = noise::worley2D((mMinX + x) / 7.0, (mMinZ + z) / 7.0, mSeed);
             cap = cells.edge() < 0.1f ? p.smoothSandstone : p.calcite;
-            if (c.probe.deposits.playa < 0.25f) cap = p.coarseDirt;
+            if (!c.water && !watersideAt(x, z) && sediment.playa < 0.25f && patch > 0.12f) cap = p.coarseDirt;
             pool = patch < -0.38f;
             break;
         }
         case Kind::MoraineLakes: cap = c.water || slope > 1.0f ? (patch < 0 ? p.gravel : p.cobble) : p.grassBlock; break;
         case Kind::Caldera:
-            if (mConfig.decoration.volcanicSurface && c.probe.crater > 0.55f && lowestNeighbor(x,z) >= y && p.lava)
-                set(x,y,z,*p.lava);
+            if (mConfig.decoration.volcanicSurface && !c.liquid) {
+                if (c.probe.crater > 0.55f && lowestNeighbor(x,z) >= y && p.lava)
+                    set(x,y,z,*p.lava);
+                else if (c.probe.crater > 0.4f && patch > 0.18f && slope < 1.2f && p.magma)
+                    set(x, y, z, *p.magma);
+            }
             return true;
         case Kind::VolcanicFoothills:
             cap = c.probe.deposits.lavaFlow > 0.26f ? p.basalt : p.grassBlock;
@@ -212,6 +229,8 @@ private:
             auto const seam = noiseAt(x, z, 52.0, 0xD391u);
             auto const flow = std::sin((mMinX + x) * 0.24 + 6 * seam + (mMinZ + z) * 0.08);
             cap = flow > 0.95 ? p.magma : flow < -0.2 ? p.blackstone : p.basalt;
+            if (mConfig.decoration.volcanicSurface && !c.liquid && flow < -0.55 && patch > 0.24f
+                && sediment.lavaFlow < 0.24f && slope < 0.8f) cap = p.coarseDirt;
             // 浅层熔岩管沿同一条曲线穿过区块；局部薄顶塌开成天窗。
             if (mConfig.caves.enabled && std::abs(seam) < 0.055f && y > mVolume.bottom + 8) {
                 int const roof = patch < -0.23f ? 0 : 3;
@@ -223,21 +242,47 @@ private:
         }
         case Kind::InselbergSavanna: cap = slope > 1 ? (patch < 0 ? p.granite : p.smoothStone) : p.grassBlock; break;
         case Kind::RiftLake:
-            cap = c.water && patch < -0.32f ? p.magma : slope > 1.2f ? p.stone : patch > 0 ? p.duneSand : p.coarseDirt;
+            cap = c.water && patch < -0.32f ? p.magma : slope > 1.2f ? p.stone
+                : !c.water && watersideAt(x, z) && patch < 0.1f ? p.grassBlock : patch > 0 ? p.duneSand : p.coarseDirt;
             if (cap == p.magma && c.water && p.bubbleDown) {
                 for (int by = y + 1; by <= c.waterY && &blockAt(x, by, z) == p.water; ++by)
                     set(x, by, z, *p.bubbleDown);
             }
             pool = patch < -0.35f; break;
         case Kind::SeaCliffs: cap = slope < 1.2f ? p.grassBlock : (patch < -.18f ? p.calcite : p.tuff); break;
-        case Kind::Fjord: cap = slope > 1.2f ? p.stone : y < 66 ? p.gravel : p.podzol; break;
-        case Kind::DuneCoast: cap = patch < -0.26f && y < 67 ? p.coarseDirt : p.duneSand; pool = y < 65 && patch < -.35f; break;
+        case Kind::Fjord:
+            // 寒带针叶林的狼需要草地或雪面，保留岩岸上方的缓坡林间空地。
+            cap = slope > 1.2f ? p.stone : c.water || y < 66 ? p.gravel
+                : slope < 0.8f && (patch > 0.08f || c.patch.glade > 0.3f) ? p.grassBlock : p.podzol;
+            break;
+        case Kind::DuneCoast:
+            // 近海低平地连续铺沙，背风丘间才出现洼地和砂土。
+            cap = patch < -0.26f && y >= 66 ? p.coarseDirt : p.duneSand;
+            pool = y >= 66 && y < 70 && patch < -.35f;
+            break;
         case Kind::SaltMarsh: case Kind::OxbowWetland: cap = c.water ? p.clay : patch > 0.1f ? p.grassBlock : p.mud; break;
         case Kind::RockyShore: cap = patch < 0 ? p.stone : p.andesite; pool = y < 67 && patch < -0.12f; break;
-        case Kind::Atoll: cap = c.water && c.waterY - y < 12 && patch > 0.13f
-                ? pickFrom(p.corals, hashAt(x, y, z, 0xD392u)) : p.duneSand; break;
-        case Kind::VolcanicIsle: cap = y < 69 ? (y <= 65 && patch > .30f ? p.obsidian : patch < -.1f ? p.basalt : p.gravel)
-                : y > 92 ? (patch < 0 ? p.tuff : p.basalt) : p.grassBlock; break;
+        case Kind::Atoll: {
+            int const depth = c.waterY - y;
+            cap = p.duneSand;
+            if (!c.water || depth > 12) break;
+            // 浅滩顺着沙脊露出水面，珊瑚群落顶部至少留一格水。
+            if (depth <= 2 && slope < 0.7f && patch < -0.18f && p.duneSand) {
+                if (&blockAt(x, y + 1, z) == p.water) set(x, y + 1, z, *p.duneSand);
+            } else if (depth >= 2 && patch > 0.10f) {
+                auto const* coral = pickFrom(p.corals, hashAt(x, y, z, 0xD392u));
+                if (!coral) break;
+                cap = coral;
+                int const rise = std::min(depth - 1, static_cast<int>((patch - 0.10f) * 8));
+                for (int i = 1; i <= rise && &blockAt(x, y + i, z) == p.water; ++i) set(x, y + i, z, *coral);
+            }
+            break;
+        }
+        case Kind::VolcanicIsle:
+            cap = y < 69 ? (y <= 65 && patch > .30f ? p.obsidian : patch < -.1f ? p.basalt
+                    : !c.water && slope < 0.6f && y <= 66 ? p.duneSand : p.gravel)
+                : y > 92 ? (patch < 0 ? p.tuff : p.basalt) : p.grassBlock;
+            break;
         case Kind::AbyssalTrench:
             cap = slope > 1.2f ? p.deepslate : patch < 0 ? p.clay : p.gravel;
 
@@ -274,6 +319,9 @@ private:
                 bool const dam = (y + static_cast<int>(cluster * 12)) % 7 == 0;
                 set(x, y - 1, z, *p.clay);
                 set(x, y, z, dam && p.calcite ? *p.calcite : *p.water);
+            } else if (floor && std::abs(channel) < 0.14f && p.moss && mConfig.decoration.lowlandGrassChance > 0) {
+                set(x, y, z, *p.moss);
+                if (roll % 4 == 0 && p.lichen) set(x, airY, z, *p.lichen);
             } else if (cluster > 0.24f && p.dripstone) {
                 int const step = floor ? 1 : -1;
                 int const length = 1 + static_cast<int>((cluster - 0.24f) * 13);

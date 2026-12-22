@@ -579,6 +579,7 @@ LandformSurfaceProbe probeLandformSurface(
         probe.volcanic = std::max(probe.volcanic, gate * shape.volcanic);
         probe.crater   = std::max(probe.crater, gate * shape.crater);
         probe.glacier += gate * shape.glacier;
+        probe.crevasse += gate * shape.crevasse;
         probe.badlands += gate * shape.badlands;
         probe.moraine += gate * shape.moraine;
         probe.deposits.add(shape.deposits, gate);

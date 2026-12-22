@@ -40,13 +40,7 @@
       },
       {
         "minecraft:spawns_on_surface": {},
-        "minecraft:spawns_on_block_filter": [
-          "minecraft:sand",
-          "minecraft:gravel",
-          "minecraft:mud",
-          "minecraft:andesite",
-          "minecraft:stone"
-        ],
+        "minecraft:spawns_on_block_filter": "minecraft:sand",
         "minecraft:brightness_filter": {
           "min": 7,
           "max": 15,

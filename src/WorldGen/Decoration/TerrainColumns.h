@@ -110,6 +110,20 @@ protected:
         return std::min({col(x-1, z).y, col(x+1, z).y, col(x, z-1).y, col(x, z+1).y});
     }
 
+    bool inRockCleft(int x, int z) const {
+        int const y = col(x, z).y;
+        auto wall = [&](int dx, int dz) {
+            for (int step = 1; step <= 2; ++step) {
+                int const nx = x + step * dx, nz = z + step * dz;
+                if (nx < -1 || nx > 16 || nz < -1 || nz > 16) break;
+                auto const& n = col(nx, nz);
+                if (n.valid && n.y >= y + 2) return true;
+            }
+            return false;
+        };
+        return (wall(-1, 0) && wall(1, 0)) || (wall(0, -1) && wall(0, 1));
+    }
+
     [[nodiscard]] float noiseAt(int x, int z, double scale, uint64_t salt) const {
         return noise::perlin2D((mMinX + x) / scale, (mMinZ + z) / scale, noise::deriveSeed(mSeed, salt));
     }
