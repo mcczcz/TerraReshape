@@ -3,6 +3,7 @@
 #include "WorldGen/Overworld/VillagePlan.h"
 
 #include "Config/ConfigManager.h"
+#include "WorldGen/Decoration/Palette.h"
 #include "mc/world/actor/ActorDefinitionIdentifier.h"
 #include "mc/world/level/BlockPalette.h"
 #include "mc/world/level/BlockSource.h"
@@ -112,12 +113,16 @@ void render(Plan const& plan, BlockSource& region, ChunkPos cp) {
         }
     };
     bool stilts = plan.style == &marsh || plan.style == &jungle;
+    auto* decking = material(plan.style->name == "snowy" || plan.style->name == "taiga" ? "spruce_planks" : "oak_planks");
     for (auto const& [p, lane] : plan.lanes) {
         if (chunkOf(p) != cp) continue;
         auto* surface = paving;
         if (lane.uphill != Point{}) {
             int          dir = lane.uphill.first > 0 ? 0 : lane.uphill.first < 0 ? 1 : lane.uphill.second > 0 ? 2 : 3;
-            HashedString stairs{stilts ? "minecraft:jungle_stairs" : "minecraft:stone_stairs"};
+            HashedString stairs{stilts ? "minecraft:jungle_stairs"
+                                : plan.style->name == "desert" ? "minecraft:sandstone_stairs"
+                                : plan.style->name == "snowy"  ? "minecraft:spruce_stairs"
+                                                                : "minecraft:stone_stairs"};
             Block::BlockStatesType states{
                 {"weirdo_direction", dir                },
                 {"upside_down_bit",  false              },
@@ -125,11 +130,23 @@ void render(Plan const& plan, BlockSource& region, ChunkPos cp) {
             };
             if (auto* step = Block::tryGetFromRegistry(stairs, states).as_ptr()) surface = step;
         }
-        if (lane.overWater && lane.uphill == Point{} && !stilts) surface = material("oak_planks");
-        if ((!stilts && !lane.overWater) || ((p.first & 3) == 0 && (p.second & 3) == 0))
+        if (lane.overWater && lane.uphill == Point{} && !stilts && decking) surface = decking;
+        // 原版桥常只有三格宽，四格间隔可能整段错过桥墩。
+        int spacing = lane.originalGround ? 3 : 4;
+        if ((!stilts && !lane.overWater) || (p.first % spacing == 0 && p.second % spacing == 0))
             support(p, lane.y, lane.originalGround ? std::max(1, lane.y - *lane.originalGround) : 8);
         put(p, lane.y, *surface);
         for (int dy = 1; dy <= 3; ++dy) put(p, lane.y + dy, *air);
+        // 深挖时清到原街面，遇到非地形方块就停，保留上方结构。
+        if (lane.originalGround) {
+            for (int y = lane.y + 4; y <= *lane.originalGround; ++y) {
+                auto const& block = region.getBlock({p.first, y, p.second});
+                if (block.isAir()) continue;
+                if (!decoration::palette().ground.contains(block) && block.getTypeName() != "minecraft:grass_path")
+                    break;
+                put(p, y, *air);
+            }
+        }
     }
     for (auto const& lot : plan.lots) {
         if (chunkOf(lot.center) != cp) continue;
@@ -169,7 +186,7 @@ void render(Plan const& plan, BlockSource& region, ChunkPos cp) {
                     );
                 }
         }
-        if (lot.name == "house" || lot.name == "longhouse") {
+        if (std::ranges::find(homes, lot.name) != homes.end()) {
             // 随区块保存入住标记。村民在原版生成实体阶段创建，避免在异步装饰阶段写入实体系统。
             if (auto* marker = material("structure_void")) put(lot.center, lot.floor - 1, *marker);
         }

@@ -110,6 +110,7 @@ struct EndConfig {
 
 struct SurfaceDecorationConfig {
     bool enabled              = true;
+    bool waysideSites         = true;
     int  hillsideRockChance   = 14;
     int  lowlandGrassChance   = 12;
     int  groveTreeChance      = 36;

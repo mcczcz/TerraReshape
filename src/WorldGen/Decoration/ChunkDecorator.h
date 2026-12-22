@@ -9,6 +9,8 @@
 #include <utility>
 #include <vector>
 
+class OverworldGeneratorMultinoise;
+
 namespace terra_reshape::worldgen::decoration {
 
 enum class TreeKind { Oak, Birch, Spruce, Jungle, Acacia };
@@ -21,6 +23,7 @@ public:
     : TerrainColumns(chunk, seed, noises, config), mRegion(region) {}
 
     void run(std::optional<BreachSite> const& breach);
+    void placeWaysideSite(::OverworldGeneratorMultinoise& generator);
     void prepareTreeSites() { scanColumns(); }
     bool allowsTreeAt(::BlockPos const& foot);
 

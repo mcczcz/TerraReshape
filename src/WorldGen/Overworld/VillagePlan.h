@@ -18,32 +18,34 @@ namespace terra_reshape::worldgen::village {
 
 struct VillageStyle {
     std::string_view                name, paving, foundation;
-    std::array<std::string_view, 3> buildings;
+    std::array<std::string_view, 4> buildings;
 };
+
+inline constexpr std::array<std::string_view, 4> homes{"house", "longhouse", "veranda", "tower_house"};
 
 inline constexpr VillageStyle plateau{
     "plateau",
     "gravel",
     "sandstone",
-    {"stoneworks", "granary", "cistern"}
+    {"stoneworks", "granary", "weaver", "cistern"}
 };
 inline constexpr VillageStyle alpine{
     "alpine",
     "cobblestone",
     "cobblestone",
-    {"wayhouse", "sheepfold", "woodshed"}
+    {"wayhouse", "sheepfold", "smithy", "woodshed"}
 };
 inline constexpr VillageStyle marsh{
     "marsh",
     "mangrove_planks",
     "mangrove_log",
-    {"fishery", "boat_shed", "net_loft"}
+    {"fishery", "boat_shed", "smokehouse", "net_loft"}
 };
 inline constexpr VillageStyle jungle{
     "jungle",
     "jungle_planks",
     "jungle_log",
-    {"fletcher", "map_room", "cocoa_garden"}
+    {"fletcher", "map_room", "seed_nursery", "cocoa_garden"}
 };
 
 using Point = std::pair<int, int>;

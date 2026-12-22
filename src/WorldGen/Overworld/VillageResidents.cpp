@@ -58,7 +58,7 @@ void populateHomes(WorldGenerator const& gen, BlockSource& region, BoundingBox c
                         region.setBlockAndRetainCompatibleBlockActor(pending, *base, 2);
                     break;
                 }
-                // 两版住宅都在入住点旁留一张床。按四种朝向识别，勿消费其它结构的空位方块。
+                // 住宅都在入住点旁留一张床。按四种朝向识别，勿消费其它结构的空位方块。
                 constexpr Point adjacent[] = {
                     {1,  0 },
                     {-1, 0 },

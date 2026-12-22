@@ -137,7 +137,10 @@ LL_TYPE_INSTANCE_HOOK(
         if (!chunkPosNeedsBlending(cp)) {
             auto const breach = noises
                 ? BreachSite::sample(config, cp.x * 16, cp.z * 16, seed, *noises) : std::nullopt;
-            ChunkDecorator{chunk, region, seed, noises, config}.run(breach);
+            ChunkDecorator decorator{chunk, region, seed, noises, config};
+            decorator.run(breach);
+            if (config->overworld.enabled && config->decoration.waysideSites && !breach && binding)
+                decorator.placeWaysideSite(*this);
         }
     }
     if (config->enabled && config->overworld.enabled && config->overworld.villages) {
