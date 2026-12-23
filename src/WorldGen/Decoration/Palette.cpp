@@ -1,5 +1,6 @@
 #include "WorldGen/Decoration/Palette.h"
 
+#include "mc/world/level/block/VanillaStates.h"
 #include "mc/world/level/block/registry/BlockTypeRegistry.h"
 #include <initializer_list>
 #include <string>
@@ -88,6 +89,16 @@ std::vector<::Block const*> flowerBedStates(std::string_view name) {
     p.tallDryGrass = findBlock("minecraft:tall_dry_grass");
     p.bubbleDown = ::Block::tryGetFromRegistry(::HashedString{"minecraft:bubble_column"}, {{"drag_down", true}}).as_ptr();
     p.dripstone = findBlock("minecraft:dripstone_block");
+    if (auto const* pointed = findBlock("minecraft:pointed_dripstone")) {
+        for (int hanging = 0; hanging < 2; ++hanging) {
+            auto oriented = pointed->setState(VanillaStates::HangingBit(), hanging != 0);
+            if (!oriented) continue;
+            auto& parts = p.pointedDripstone[hanging];
+            for (size_t i = 0; i < parts.size(); ++i) {
+                parts[i] = oriented->setState(VanillaStates::SpeleothemThickness(), static_cast<int>(i)).as_ptr();
+            }
+        }
+    }
     p.sporeBlossom = findBlock("minecraft:spore_blossom");
     p.dripleaf = findBlock("minecraft:big_dripleaf");
     p.smoothSandstone = findBlock("minecraft:smooth_sandstone");
@@ -110,6 +121,7 @@ std::vector<::Block const*> flowerBedStates(std::string_view name) {
     p.alpineFlowers = findBlocks({"minecraft:cornflower", "minecraft:oxeye_daisy", "minecraft:azure_bluet", "minecraft:allium"});
     p.moss = findBlock("minecraft:moss_block");
     p.berryVine = findBlock("minecraft:cave_vines_head_with_berries");
+    p.caveVine = findBlock("minecraft:cave_vines");
     p.mud = findBlock("minecraft:mud");
     p.podzol = findBlock("minecraft:podzol");
     p.coarseDirt = findBlock("minecraft:coarse_dirt");

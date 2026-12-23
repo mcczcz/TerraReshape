@@ -102,6 +102,51 @@ constexpr int kMinY   = -64;
 constexpr int kStepXZ = 4;
 constexpr int kStepY  = 8;
 
+struct Passage {
+    float centerY;
+    float halfHeight;
+    float lateral;
+
+    float opening(float y) const noexcept {
+        float const dy = (y - centerY) / halfHeight;
+        return 1.0f - noise::smoothstep(0.45f, 1.65f, lateral * lateral + dy * dy);
+    }
+};
+
+// 沿扭曲后的沃罗诺伊边界开洞，边界在交点自然分叉。宽度、标高只需每列采样一次。
+Passage samplePassage(int x, int z, uint64_t seed, float level, double spacing, float strength, float region) {
+    auto const [u, v] = noise::domainWarp2D(x, z, seed, 1.0 / 64.0, 27.0);
+    auto const cells = noise::worley2D(u / spacing, v / spacing, seed);
+    float const distance = cells.edge() * static_cast<float>(spacing * 0.5);
+    float const rise = noise::perlin2D(u / 96.0, v / 96.0, seed ^ 0x51u);
+    float const swell = noise::perlin2D(u / 47.0, v / 47.0, seed ^ 0x52u);
+    float const hall = noise::smoothstep(0.32f, 0.62f, swell + 0.22f * region + 0.30f * strength);
+    float const size = std::sqrt(strength / 0.35f);
+    float const width = size * (5.5f + 2.0f * swell + 11.0f * hall);
+    float const height = (6.0f + 3.0f * size + 7.0f * hall);
+    return {level + 20.0f * rise, height, distance / width};
+}
+
+struct CaveNetwork {
+    Passage upper, lower;
+    float shaft;
+
+    float opening(float y) const noexcept {
+        float const passage = std::max(upper.opening(y), lower.opening(y));
+        return y >= lower.centerY && y <= upper.centerY ? std::max(passage, shaft) : passage;
+    }
+};
+
+CaveNetwork sampleNetwork(int x, int z, uint64_t seed, float strength, float region) {
+    auto const upper = samplePassage(x, z, seed, 20.0f, 176.0, strength, region);
+    auto const lower = samplePassage(x, z, seed ^ 0x78u, -25.0f, 148.0, strength, region);
+    // 只在两条通道上下交叠的地方贯通，避免孤立竖井。
+    float const overlap = std::max(upper.lateral, lower.lateral);
+    float const radius = 0.40f + 0.55f * strength + 0.35f * region;
+    float const shaft = 1.0f - noise::smoothstep(radius - 0.25f, radius + 0.25f, overlap);
+    return {upper, lower, shaft};
+}
+
 LL_TYPE_INSTANCE_HOOK(
     DensityHook,
     ll::memory::HookPriority::Normal,
@@ -137,6 +182,8 @@ LL_TYPE_INSTANCE_HOOK(
     uint64_t const seedFissure = noise::deriveSeed(seed, 0xCAFE103ull);
     uint64_t const seedFMask   = noise::deriveSeed(seed, 0xCAFE104ull);
     uint64_t const seedPillar  = noise::deriveSeed(seed, 0xCAFE105ull);
+    uint64_t const seedNetwork = noise::deriveSeed(seed, 0xCAFE107ull);
+    float const networkStrength = std::clamp(cfg.networkStrength, 0.0f, 1.0f);
 
     uint64_t carvedInChunk = 0;
     bool const newTerrain = sculptNoises && !chunkPosNeedsBlending(chunkPos);
@@ -191,7 +238,12 @@ LL_TYPE_INSTANCE_HOOK(
             float const fissureZone = noise::smoothstep(0.05f, 0.50f, noise::fbm2D(wx / 520.0, wz / 520.0, seedFMask, 2));
             float const fissureMask = fissureLine * fissureZone;
 
-            if (regionMask <= 1e-3f && fissureMask <= 1e-3f) {
+            std::optional<CaveNetwork> network;
+            if (networkStrength > 0.0f) {
+                network = sampleNetwork(wx, wz, seedNetwork, networkStrength, regionMask);
+                if (std::min(network->upper.lateral, network->lower.lateral) > 1.3f) network.reset();
+            }
+            if (regionMask <= 1e-3f && fissureMask <= 1e-3f && !network) {
                 continue;
             }
 
@@ -237,6 +289,11 @@ LL_TYPE_INSTANCE_HOOK(
                     carve += crack * depthBias * cfg.fissureStrength * 48.0f;
                 }
 
+                // 按原岩密度塑形，让深层通道也能挖通。与已有洞穴取并集，不叠加扩大交界。
+                if (network) {
+                    float const opening = network->opening(static_cast<float>(y));
+                    carve = std::max(carve, opening * (origDensity + std::max(8.0f, origDensity)));
+                }
                 if (carve > 0.0f) {
                     float const nextDensity = origDensity - carve * vertGate;
                     if (nextDensity < origDensity) {

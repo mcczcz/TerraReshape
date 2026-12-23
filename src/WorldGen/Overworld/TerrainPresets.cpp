@@ -60,7 +60,7 @@ bool applyTerrainPreset(Config& config, std::string_view presetName) {
                 .stackSpacing   = 80,
                 .fjordFloorY    = 46,
             },
-            .caves  = {.cavernStrength = 0.20f, .fissureStrength = 0.15f},
+            .caves  = {.cavernStrength = 0.20f, .fissureStrength = 0.15f, .networkStrength = 0.18f},
             .nether = {.hallOpenness = 0.18f, .pillarStrength = 0.15f},
             .end    = {.outerIslandBoost = 0.20f, .verticalLayering = 0.15f},
         },
@@ -117,7 +117,7 @@ bool applyTerrainPreset(Config& config, std::string_view presetName) {
                 .stackSpacing   = 64,
                 .fjordFloorY    = 30,
             },
-            .caves  = {.cavernStrength = 0.50f, .fissureStrength = 0.40f},
+            .caves  = {.cavernStrength = 0.50f, .fissureStrength = 0.40f, .networkStrength = 0.55f},
             .nether = {.hallOpenness = 0.45f, .pillarStrength = 0.40f},
             .end    = {.outerIslandBoost = 0.55f, .verticalLayering = 0.48f},
         },
@@ -141,6 +141,7 @@ bool applyTerrainPreset(Config& config, std::string_view presetName) {
 
     config.caves.cavernStrength   = preset->caves.cavernStrength;
     config.caves.fissureStrength  = preset->caves.fissureStrength;
+    config.caves.networkStrength  = preset->caves.networkStrength;
     config.nether.hallOpenness    = preset->nether.hallOpenness;
     config.nether.pillarStrength  = preset->nether.pillarStrength;
     config.end.outerIslandBoost   = preset->end.outerIslandBoost;

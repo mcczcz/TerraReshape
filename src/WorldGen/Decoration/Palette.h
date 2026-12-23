@@ -63,6 +63,9 @@ struct Palette {
     std::vector<::Block const*> corals;
     ::Block const* moss = nullptr;
     ::Block const* berryVine = nullptr;
+    ::Block const* caveVine = nullptr;
+    // 分别为地面石笋、悬挂钟乳石，按尖端、锥段、中段、基部排列。
+    std::array<std::array<::Block const*, 4>, 2> pointedDripstone{};
     ::Block const* mud = nullptr;
     ::Block const* podzol = nullptr;
     ::Block const* coarseDirt = nullptr;

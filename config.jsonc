@@ -125,11 +125,15 @@
         "trenchWeight": 1.2
     },
 
-    // 主世界洞穴系统重塑（巨型溶洞、深层裂隙与地表壳/基岩保护）。
+    // 主世界洞穴系统重塑（巨型溶洞、深层裂隙、多层洞网与地表壳/基岩保护）。
     "caves": {
         "enabled": true,
         "cavernStrength": 0.35,
         "fissureStrength": 0.25,
+        // 多层洞网强度（0~1）。越大，通道越宽、洞厅和层间竖井越多。设为 0 关闭新增洞网。
+        "networkStrength": 0.35,
+        // 新增洞内景观：滴水石柱、钟乳石、苔藓和发光垂藤。需同时开启 decoration.enabled。
+        "scenery": true,
         "surfaceShellBlocks": 18,
         "bedrockFloorY": -54
     },

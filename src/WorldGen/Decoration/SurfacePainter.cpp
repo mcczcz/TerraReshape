@@ -341,6 +341,100 @@ private:
         }
     }
 
+    void placeDripstone(int x, int z, int base, int step, int length) {
+        auto const& parts = mPal.pointedDripstone[step < 0];
+        if (length == 0 || std::ranges::find(parts, nullptr) != parts.end()) return;
+        if (mPal.dripstone) set(x, base, z, *mPal.dripstone);
+        for (int i = 1; i <= length; ++i) {
+            int const left = length - i;
+            int const part = left < 2 ? left : i == 1 ? 3 : 2;
+            set(x, base + step * i, z, *parts[part]);
+        }
+    }
+
+    void decorateMossGrotto(int x, int z, int floor, int roof, float patch, uint32_t roll) {
+        auto const& p = mPal;
+        if (patch > -0.12f && p.moss) {
+            set(x, floor, z, *p.moss);
+            auto const* plant = roll % 31 == 0 ? p.floweringAzalea : roll % 13 == 0 ? p.fern
+                              : roll % 3 == 0 ? p.mossCarpet : nullptr;
+            if (plant) set(x, floor + 1, z, *plant);
+        }
+        auto const hanging = noise::rehash(roll, 1);
+        if (hanging % 53 == 0 && p.sporeBlossom) {
+            set(x, roof - 1, z, *p.sporeBlossom);
+        } else if (hanging % (patch > 0.12f ? 5 : 22) == 0 && p.berryVine) {
+            int const length = p.caveVine ? std::min(roof - floor - 5, 1 + static_cast<int>((hanging >> 8) % 7)) : 1;
+            for (int i = 1; i < length; ++i) set(x, roof - i, z, *p.caveVine);
+            set(x, roof - length, z, *p.berryVine);
+        }
+    }
+
+    void decorateCaveSpan(int x, int z, int floor, int roof) {
+        auto const& p = mPal;
+        int const mid = floor + (roof - floor) / 2;
+        auto const& biome = mChunk.getBiome({static_cast<uchar>(x),
+            ::ChunkLocalHeight{static_cast<short>(mid - mMinY)}, static_cast<uchar>(z)});
+        std::string_view const name = biome.mHash->getString();
+        auto const kind = customBiome(name);
+        if (kind == Kind::SunlitHall || name.ends_with("deep_dark")) return;
+
+        double const wx = mMinX + x, wz = mMinZ + z;
+        auto const roll = hashAt(x, floor, z, 0xCAFE211u);
+        float const patch = noise::perlin3D(wx / 9.0, mid / 18.0, wz / 9.0, mSeed ^ 0xCAFE212u);
+        float const moisture = noise::perlin3D(wx / 48.0, mid / 36.0, wz / 48.0, mSeed ^ 0xCAFE213u)
+                             + 0.25f * col(x, z).climate.wet;
+        bool const mineral = kind == Kind::KarstCavern || name.ends_with("dripstone_caves");
+        if (!mineral && (name.ends_with("lush_caves") || moisture > (mid < 0 ? 0.42f : 0.23f))) {
+            decorateMossGrotto(x, z, floor, roof, patch, roll);
+            return;
+        }
+
+        int const height = roof - floor - 1;
+        // 仅在高厅内生成贯通石柱。按世界坐标定位柱心，两端向岩面扩展成宽柱脚。
+        if (height >= 14 && height <= 34 && p.dripstone && p.calcite) {
+            auto const cells = noise::worley2D(wx / 38.0, wz / 38.0, mSeed ^ 0xCAFE214u);
+            float const distance = cells.f1 * 38.0f + patch;
+            if (distance < 4.5f) {
+                for (int y = floor + 1; y < roof; ++y) {
+                    float const flare = 1.0f - noise::smoothstep(0, 6, static_cast<float>(std::min(y-floor, roof-y)));
+                    if (distance < 1.8f + 2.7f * flare)
+                        set(x, y, z, *(flare > 0.6f || patch > 0.22f ? p.calcite : p.dripstone));
+                }
+                return;
+            }
+        }
+
+        // 上下两侧合计保留至少三格净空，尖端不会在狭窄通道里相接。
+        if (patch > (mineral ? 0.06f : 0.24f)) {
+            int const growth = 1 + static_cast<int>(patch * 9);
+            int const down = std::min((height - 3) / 2, static_cast<int>(roll % (growth + 1)));
+            int const up = std::min(height - 3 - down, static_cast<int>((roll >> 8) % growth));
+            placeDripstone(x, z, roof, -1, down);
+            placeDripstone(x, z, floor, 1, up);
+        } else {
+            if (mid < 0 && patch < -0.18f && p.tuff && p.calcite) {
+                set(x, floor, z, *(patch < -0.36f ? p.calcite : p.tuff));
+            }
+            if (p.lichen && roll % (patch < -0.16f ? 7 : 61) == 0) set(x, floor + 1, z, *p.lichen);
+        }
+    }
+
+    void decorateCaveScenery(int x, int z, int surfaceY) {
+        auto const& cfg = mConfig.caves;
+        if (!cfg.enabled || !cfg.scenery) return;
+        int const lo = std::max(mVolume.bottom, std::clamp(cfg.bedrockFloorY, -60, 0) + 1);
+        int const hi = std::min({mVolume.end - 1, surfaceY - std::clamp(cfg.surfaceShellBlocks, 4, 64), 52});
+        // 只取两端为自然岩石的连续空气段，跳过水体、矿脉和已有装饰。
+        for (int y = lo + 1; y < hi; ++y) {
+            if (mVolume.at(x, y, z) != mPal.air) continue;
+            int const floor = y - 1;
+            while (y < hi && mVolume.at(x, y, z) == mPal.air) ++y;
+            if (y - floor >= 6 && mPal.rock.contains(blockAt(x, floor, z)) && mPal.rock.contains(blockAt(x, y, z)))
+                decorateCaveSpan(x, z, floor, y);
+        }
+    }
+
     void decorateColumn(int x, int z) {
         auto const& dcfg = mConfig.decoration;
         ColumnInfo const& c = mCols[idx(x, z)];
@@ -363,6 +457,7 @@ private:
         auto const& sediment = probe.deposits;
         float const patch = noiseAt(x, z, 22.0, 0xD304u);
         decorateCavernFloor(x, z, y);
+        decorateCaveScenery(x, z, y);
         if (paintBiomeSurface(x, z, slope, patch)) return;
         if (c.liquid) {
             if (c.water && (c.canopy > kSeaLevel || c.biome.find("river") != c.biome.npos)) {
