@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -11,6 +12,27 @@ namespace terra_reshape { struct Config; }
 namespace terra_reshape::worldgen {
 
 struct DensitySculptProbe;
+
+// 密度与洞内岩面共用同一组世界坐标剖面，按洞段所在高度选择材质。
+enum class CaveLayer : uint8_t {
+    KarstStream, SinkholeHall, LavaTube, MagmaChamber, IceTunnel, IceCrack,
+    Fault, Sandstone, SeaCave, LowerShelf, UpperShelf, Count
+};
+
+struct CaveSection {
+    float centerY{}, halfHeight{}, weight{};
+    float opening(float y) const noexcept;
+};
+
+struct GeologicCaves {
+    std::array<CaveSection, static_cast<size_t>(CaveLayer::Count)> layers{};
+    float top{};
+
+    static GeologicCaves sample(
+        std::shared_ptr<Config const> const& config, int x, int z, uint64_t seed, OverworldNoises3d const& noises
+    ) noexcept;
+    float opening(float y) const noexcept;
+};
 
 struct BreachSite {
     int x, z;

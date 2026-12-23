@@ -2,6 +2,7 @@
 
 #include "WorldGen/Decoration/TerrainColumns.h"
 
+#include "WorldGen/Overworld/CaveOverhaul.h"
 #include "WorldGen/Overworld/Hydrology.h"
 #include "WorldGen/Overworld/TerrainVolume.h"
 #include "mc/world/level/ChunkBlockPos.h"
@@ -21,6 +22,18 @@ public:
     SurfacePainter(LevelChunk& chunk, TerrainVolume const& volume, core::GeneratorBinding binding,
                    std::shared_ptr<Config const> const& config, bool paintRiverBars)
     : TerrainColumns(chunk, binding.seed, binding.noises, config), mVolume(volume) {
+        auto const& caves = config->caves;
+        if (caves.enabled && caves.geology && caves.scenery && config->overworld.enabled
+            && (config->landforms.enabled || config->coast.enabled) && mNoises
+            && isOverworldMacroHookActive() && isOverworldCaveHookActive()) {
+            for (int i = 0; i < 5; ++i) {
+                for (int j = 0; j < 5; ++j) {
+                    auto& sample = mGeology[i][j];
+                    sample = GeologicCaves::sample(config, mMinX + 4 * i, mMinZ + 4 * j, binding.seed, *mNoises);
+                    mCaveTop = std::max(mCaveTop, static_cast<int>(std::ceil(sample.top)) + 8);
+                }
+            }
+        }
         if (paintRiverBars && mNoises) {
             for (int i = 0; i < 5; ++i)
                 for (int j = 0; j < 5; ++j)
@@ -59,6 +72,8 @@ public:
 
 private:
     TerrainVolume const& mVolume;
+    std::array<std::array<GeologicCaves, 5>, 5> mGeology{};
+    int mCaveTop = 52;
     std::array<std::array<float, 5>, 5> mPointBars{};
     Block const& blockAt(int x, int y, int z) const { return *mVolume.at(x, y, z); }
     bool isSnowLayer(int x, int y, int z) const {
@@ -370,9 +385,81 @@ private:
         }
     }
 
+    CaveLayer layerAt(int x, int y, int z) const {
+        int const i = x / 4, j = z / 4;
+        float const fx = (x % 4) * 0.25f, fz = (z % 4) * 0.25f;
+        CaveLayer result = CaveLayer::Count;
+        float strongest = 0.36f;
+        // 插值开挖权重，不能把相邻列缺失的洞层当成标高为零的洞。
+        for (size_t k = 0; k < static_cast<size_t>(CaveLayer::Count); ++k) {
+            auto at = [&](int dx, int dz) {
+                return mGeology[i + dx][j + dz].layers[k].opening(static_cast<float>(y));
+            };
+            float const weight = noise::lerp(noise::lerp(at(0, 0), at(1, 0), fx),
+                                              noise::lerp(at(0, 1), at(1, 1), fx), fz);
+            if (weight > strongest) {
+                strongest = weight;
+                result = static_cast<CaveLayer>(k);
+            }
+        }
+        return result;
+    }
+
+    void paintCaveLayer(int x, int z, int floor, int roof, CaveLayer layer, float patch) {
+        auto const& p = mPal;
+        Block const* base = nullptr;
+        Block const* cap = nullptr;
+        switch (layer) {
+        case CaveLayer::KarstStream:
+        case CaveLayer::SinkholeHall:
+            cap = patch > 0.18f ? p.dripstone : p.calcite;
+            base = patch < -0.16f ? p.moss : p.calcite;
+            if (layer == CaveLayer::KarstStream && p.clay && p.water && floor > mVolume.bottom
+                && std::abs(noiseAt(x, z, 48, 0xD39Bu)) < 0.065f && p.rock.contains(blockAt(x, floor - 1, z))) {
+                set(x, floor - 1, z, *p.clay);
+                base = p.water;
+            }
+            break;
+        case CaveLayer::MagmaChamber:
+        case CaveLayer::LavaTube:
+            cap = patch > 0.15f ? p.blackstone : p.basalt;
+            base = patch < (layer == CaveLayer::MagmaChamber ? -0.06f : -0.32f) ? p.magma : p.basalt;
+            break;
+        case CaveLayer::IceTunnel:
+        case CaveLayer::IceCrack:
+            base = patch < -0.23f ? p.blueIce : p.packedIce;
+            cap = patch > 0.12f ? p.blueIce : p.packedIce;
+            break;
+        case CaveLayer::Fault:
+            base = patch < 0 ? p.tuff : p.andesite;
+            cap = patch > 0.18f ? p.calcite : p.tuff;
+            break;
+        case CaveLayer::Sandstone:
+            cap = patch > 0.20f ? p.smoothSandstone : p.sandstone;
+            base = col(x, z).probe.badlands > 0.20f ? p.redSandstone : p.sandstone;
+            break;
+        case CaveLayer::SeaCave:
+            base = patch < 0 ? p.clay : p.andesite;
+            cap = patch > 0 ? p.tuff : p.calcite;
+            break;
+        case CaveLayer::LowerShelf:
+        case CaveLayer::UpperShelf: {
+            auto const strata = strataAt(x, z);
+            base = strata.at(floor);
+            cap = strata.at(roof);
+            break;
+        }
+        case CaveLayer::Count: return;
+        }
+        if (base) set(x, floor, z, *base);
+        if (cap) set(x, roof, z, *cap);
+    }
+
     void decorateCaveSpan(int x, int z, int floor, int roof) {
         auto const& p = mPal;
         int const mid = floor + (roof - floor) / 2;
+        auto const layer = mConfig.caves.geology ? layerAt(x, mid, z) : CaveLayer::Count;
+        if (roof > 52 && layer == CaveLayer::Count) return;
         auto const& biome = mChunk.getBiome({static_cast<uchar>(x),
             ::ChunkLocalHeight{static_cast<short>(mid - mMinY)}, static_cast<uchar>(z)});
         std::string_view const name = biome.mHash->getString();
@@ -382,6 +469,10 @@ private:
         double const wx = mMinX + x, wz = mMinZ + z;
         auto const roll = hashAt(x, floor, z, 0xCAFE211u);
         float const patch = noise::perlin3D(wx / 9.0, mid / 18.0, wz / 9.0, mSeed ^ 0xCAFE212u);
+        if (layer != CaveLayer::Count) {
+            paintCaveLayer(x, z, floor, roof, layer, patch);
+            return;
+        }
         float const moisture = noise::perlin3D(wx / 48.0, mid / 36.0, wz / 48.0, mSeed ^ 0xCAFE213u)
                              + 0.25f * col(x, z).climate.wet;
         bool const mineral = kind == Kind::KarstCavern || name.ends_with("dripstone_caves");
@@ -424,7 +515,7 @@ private:
         auto const& cfg = mConfig.caves;
         if (!cfg.enabled || !cfg.scenery) return;
         int const lo = std::max(mVolume.bottom, std::clamp(cfg.bedrockFloorY, -60, 0) + 1);
-        int const hi = std::min({mVolume.end - 1, surfaceY - std::clamp(cfg.surfaceShellBlocks, 4, 64), 52});
+        int const hi = std::min({mVolume.end - 1, surfaceY - std::clamp(cfg.surfaceShellBlocks, 4, 64), mCaveTop});
         // 只取两端为自然岩石的连续空气段，跳过水体、矿脉和已有装饰。
         for (int y = lo + 1; y < hi; ++y) {
             if (mVolume.at(x, y, z) != mPal.air) continue;

@@ -88,6 +88,99 @@ float BreachSite::opening(int wx, int y, int wz) const noexcept {
     return std::max(hall, 1.0f - noise::smoothstep(radius - 2, radius + 2, d));
 }
 
+float CaveSection::opening(float y) const noexcept {
+    if (weight <= 0) return 0;
+    return weight * (1 - noise::smoothstep(0.58f, 1.22f, std::abs(y - centerY) / halfHeight));
+}
+
+float GeologicCaves::opening(float y) const noexcept {
+    float result = 0;
+    for (auto const& layer : layers) result = std::max(result, layer.opening(y));
+    return result;
+}
+
+GeologicCaves GeologicCaves::sample(
+    std::shared_ptr<Config const> const& config, int x, int z, uint64_t seed, OverworldNoises3d const& noises
+) noexcept {
+    GeologicCaves result;
+    auto const& cfg = config->caves;
+    auto const t = probeBiomeTerrain(config, x / 4, z / 4, seed, noises);
+    auto const p = probeDensitySculpt(config, x / 4, z / 4, seed, noises);
+    auto field = [&](double scale, uint64_t salt) {
+        return noise::perlin2D(x / scale, z / scale, noise::deriveSeed(seed, salt));
+    };
+    auto ribbon = [](float fieldValue, float width) {
+        return 1 - noise::smoothstep(width * 0.45f, width * 1.45f, std::abs(fieldValue));
+    };
+    auto add = [&](CaveLayer layer, float center, float radius, float weight) {
+        if (weight <= 0.001f) return;
+        result.layers[static_cast<size_t>(layer)] = {center, radius, noise::clamp01(weight)};
+        result.top = std::max(result.top, center + 1.22f * radius);
+    };
+    float const tube = std::sqrt(std::clamp(cfg.networkStrength, 0.0f, 1.0f) / 0.35f);
+    float const hall = std::sqrt(std::clamp(cfg.cavernStrength, 0.0f, 1.0f) / 0.35f);
+    float const crack = std::sqrt(std::clamp(cfg.fissureStrength, 0.0f, 1.0f) / 0.25f);
+    float const ground = 128 * (1 + t.offset);
+    if (config->coast.enabled && p.surfErosion > 0 && tube > 0) {
+        // 在已有的迎浪侵蚀凹口后方延伸，限定在海平面附近的厚岩体内。
+        add(CaveLayer::SeaCave, 64, 6 + 3 * tube, noise::smoothstep(0.10f, 0.50f, p.surfErosion)
+            * ribbon(field(58, 0xCAFE301u), 0.16f * tube));
+    }
+    if (!config->landforms.enabled) return result;
+
+    if (t.karst > 0.12f) {
+        float const karst = noise::smoothstep(0.12f, 0.62f, t.karst);
+        float const streamY = 24 + 6 * field(150, 0xCAFE302u);
+        // 复用洞底水道的中心线，河谷下方另有分支，天坑底部向上扩厅。
+        if (tube > 0) {
+            float const line = ribbon(field(48, 0xD39Bu), 0.16f * tube);
+            float const river = noise::smoothstep(0.22f, 0.82f, t.river);
+            add(CaveLayer::KarstStream, streamY, 6 + tube * (4 + 4 * river), karst * std::max(line, river));
+        }
+        if (hall > 0) {
+            float const sink = noise::smoothstep(0.06f, 0.48f, p.sinkholeFloor);
+            add(CaveLayer::SinkholeHall, streamY + 8, 9 + 13 * hall, karst * sink * hall);
+        }
+    }
+    float const cone = noise::smoothstep(0.06f, 0.45f, t.volcanic + t.crater);
+    if (cone > 0) {
+        float const level = 32 + 0.32f * std::max(0.0f, ground - 72);
+        if (tube > 0) add(CaveLayer::LavaTube, level, 5 + 3 * tube,
+            cone * ribbon(field(92, 0xCAFE303u), 0.105f * tube));
+        if (hall > 0) add(CaveLayer::MagmaChamber, level - 10, 10 + 12 * hall,
+            cone * noise::smoothstep(0.02f, 0.44f, t.crater) * hall);
+    }
+
+    auto const climate = withMountainRain(sampleProvinceClimate(noises, seed, x, z), t.rain);
+    float const snow = t.mountain * noise::smoothstep(132, 200, ground + 50 * climate.cold);
+    float const ice = noise::smoothstep(0.10f, 0.55f, std::max(t.glacier, snow));
+    if (ice > 0) {
+        float const level = std::min(ground, 248.0f) - 44;
+        if (tube > 0) add(CaveLayer::IceTunnel, level, 6 + 3 * tube,
+            ice * ribbon(field(80, 0xCAFE304u), 0.13f * tube));
+        if (crack > 0) add(CaveLayer::IceCrack, level - 8, 14 + 12 * crack,
+            ice * noise::smoothstep(0.04f, 0.44f, p.faultFloor) * crack);
+    }
+    if (p.faultFloor > 0 && crack > 0) {
+        float const fault = (1 - ice) * noise::smoothstep(0.08f, 0.52f, p.faultFloor);
+        add(CaveLayer::Fault, 4, 32 + 15 * crack, fault * ribbon(field(132, 0xCAFE305u), 0.074f * crack));
+    }
+    if (tube > 0) {
+        float const dry = noise::smoothstep(0.20f, 0.68f, std::max(t.badlands, climate.hotDry));
+        if (dry > 0) add(CaveLayer::Sandstone, 32 + 8 * field(110, 0xCAFE306u), 4 + 2 * tube,
+            dry * (1 - cone) * ribbon(field(72, 0xCAFE307u), 0.18f * tube));
+        if (t.plateau > 0.16f) {
+            float const shelf = noise::smoothstep(0.16f, 0.66f, t.plateau);
+            float const dip = 5 * field(180, 0xCAFE308u);
+            add(CaveLayer::LowerShelf, 64 + dip, 5 + 2 * tube,
+                shelf * ribbon(field(96, 0xCAFE309u), 0.15f * tube));
+            add(CaveLayer::UpperShelf, 96 + dip, 5 + 2 * tube,
+                shelf * ribbon(field(112, 0xCAFE30Au), 0.14f * tube));
+        }
+    }
+    return result;
+}
+
 namespace {
 
 using DensityGrid = Util::MultidimensionalArray<float, 5, 5, 41>;
@@ -243,15 +336,19 @@ LL_TYPE_INSTANCE_HOOK(
                 network = sampleNetwork(wx, wz, seedNetwork, networkStrength, regionMask);
                 if (std::min(network->upper.lateral, network->lower.lateral) > 1.3f) network.reset();
             }
-            if (regionMask <= 1e-3f && fissureMask <= 1e-3f && !network) {
+            GeologicCaves geology;
+            if (newTerrain && cfg.geology && surfaceY >= 40) {
+                geology = GeologicCaves::sample(config, wx, wz, seed, *sculptNoises);
+            }
+            if (regionMask <= 1e-3f && fissureMask <= 1e-3f && !network && !geology.top) {
                 continue;
             }
 
+            int const rockCeiling = surfaceY - shellBlocks;
             for (int gy = 0; gy < kGridY; ++gy) {
                 int const y = kMinY + gy * kStepY;
-                if (y <= bedrockFloorY || y >= safeCeilingY) {
-                    continue;
-                }
+                if (y >= rockCeiling || (y >= safeCeilingY && y >= geology.top)) break;
+                if (y <= bedrockFloorY) continue;
 
                 // Only carve existing solid rock (never touch already-air cells or weaken ocean floor).
                 float const origDensity = col[gy];
@@ -263,14 +360,10 @@ LL_TYPE_INSTANCE_HOOK(
                 float const floorFade   = noise::smoothstep(static_cast<float>(bedrockFloorY), static_cast<float>(bedrockFloorY + 14), static_cast<float>(y));
                 float const ceilingFade = 1.0f - noise::smoothstep(static_cast<float>(safeCeilingY - 16), static_cast<float>(safeCeilingY), static_cast<float>(y));
                 float const vertGate    = floorFade * ceilingFade;
-                if (vertGate <= 1e-3f) {
-                    continue;
-                }
-
                 float carve = 0.0f;
 
                 // 1. Grand cathedral caverns (anisotropic 3D FBM: wide chambers, vaulted ceilings, organic pillars).
-                if (regionMask > 1e-3f && cfg.cavernStrength > 0.0f) {
+                if (vertGate > 1e-3f && regionMask > 1e-3f && cfg.cavernStrength > 0.0f) {
                     float const cav3D = noise::fbm3D(wx / 96.0, y / 44.0, wz / 96.0, seedCavern, 3, 2.05f, 0.5f);
                     float const hall  = noise::smoothstep(0.18f, 0.62f, cav3D);
                     if (hall > 0.0f) {
@@ -290,12 +383,19 @@ LL_TYPE_INSTANCE_HOOK(
                 }
 
                 // 按原岩密度塑形，让深层通道也能挖通。与已有洞穴取并集，不叠加扩大交界。
-                if (network) {
+                if (network && y < safeCeilingY) {
                     float const opening = network->opening(static_cast<float>(y));
                     carve = std::max(carve, opening * (origDensity + std::max(8.0f, origDensity)));
                 }
+                carve *= vertGate;
+                // 普通洞网仍在 Y52 以下。山体内的洞层按实测岩顶单独衰减。
+                if (geology.top > 0 && y < geology.top) {
+                    float const roof = noise::smoothstep(0, 12, static_cast<float>(rockCeiling - y));
+                    float const opening = geology.opening(static_cast<float>(y)) * floorFade * roof;
+                    carve = std::max(carve, opening * (origDensity + std::max(8.0f, origDensity)));
+                }
                 if (carve > 0.0f) {
-                    float const nextDensity = origDensity - carve * vertGate;
+                    float const nextDensity = origDensity - carve;
                     if (nextDensity < origDensity) {
                         col[gy] = std::max(nextDensity, -32.0f);
                         if (nextDensity <= 0.0f) {
