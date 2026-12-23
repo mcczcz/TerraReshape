@@ -138,7 +138,7 @@ LakePlan planLake(std::shared_ptr<Config const> const& cfg, OverworldNoises3d co
 
 LakeColumn lakeAt(std::shared_ptr<Config const> const& config, OverworldNoises3d const& noises,
                   int x, int z, uint64_t seed) noexcept {
-    if (!config->decoration.enabled || config->decoration.tarnChance <= 0) return {};
+    if (!config->enabled || !config->overworld.enabled || config->decoration.tarnChance <= 0) return {};
     int const gx = int(std::floor(double(x) / lakeGrid)), gz = int(std::floor(double(z) / lakeGrid));
     auto const h = noise::cellHash2D(gx, gz, noise::deriveSeed(seed, 0x1A4E01u));
     if (int(h % 100) >= config->decoration.tarnChance) return {};

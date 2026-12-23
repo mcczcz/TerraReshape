@@ -91,7 +91,7 @@ LL_TYPE_INSTANCE_HOOK(HighWaterHook, ll::memory::HookPriority::Normal, Overworld
     ChunkLocalNoiseCache const& cache, Aquifer* aquifer, TickUpdate&& tick, bool beards, std::vector<short>* heights) {
     auto cfg = ConfigManager::getInstance().snapshot();
     TerrainVolume volume(box);
-    bool const water = cfg->decoration.enabled && (cfg->overworld.canyonDepth > 0 || cfg->decoration.tarnChance > 0);
+    bool const water = cfg->overworld.canyonDepth > 0 || cfg->decoration.tarnChance > 0;
     bool const cleanup = cfg->overworld.volumetricTerrain && (cfg->landforms.enabled || cfg->coast.enabled)
                       && isOverworldCaveHookActive();
     if (!cfg->enabled || !cfg->overworld.enabled || (!water && !cleanup) || !volume.isChunk() || chunkPosNeedsBlending(cp))

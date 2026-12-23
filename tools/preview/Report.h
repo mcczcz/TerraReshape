@@ -83,7 +83,7 @@ function probe(u,v){
  let bits=0;
  for(let i=0;i<5;i++) bits=bits*64+a.indexOf(data[5*(z*n+x)+i]);
  const ground=(bits&511)-64,orig=((bits>>9)&511)-64,depth=(bits>>18)&511;
- $('probe').textContent='X '+(cx+(x-mid)*step)+'　Z '+(cz+(z-mid)*step)+(active>=12?'　Y '+(256-Math.floor(v*321)):'')+
+ $('probe').textContent='X '+(cx+(x-mid)*step)+'　Z '+(cz+(z-mid)*step)+(active>=12?'　Y '+(s.topY-Math.floor(v*s.levels)):'')+
  '　地表 '+ground+'　原版 '+orig+'　Δ '+(ground-orig)+'　'+names.water[bits>>27]+(depth?'　水面 '+(ground+depth)+'　水深 '+depth:'');
 }
 $('map').onpointermove=e=>{
@@ -97,7 +97,7 @@ function select(i){
  $('layer').src=$('open').href=file+'.png';$('layer').alt=title;
  for(const el of ['compare','base','split']) $(el).hidden=i!==1;
  split(); $('caption').textContent=caption;
- $('range').textContent=i>=12?'顶部 Y 256　底部 Y −64　水平每像素 '+step+' 格':'西北 ('+s.firstXZ.join(', ')+')　东南 ('+s.lastXZ.join(', ')+')';
+ $('range').textContent=i>=12?'顶部 Y '+s.topY+'　底部 Y −64　水平每像素 '+step+' 格':'西北 ('+s.firstXZ.join(', ')+')　东南 ('+s.lastXZ.join(', ')+')';
  const colors=k=>names[k].map((name,j)=>palette[k][j].toString(16).padStart(6,'0')+' '+name);
  $('legend').innerHTML=(typeof key==='string'?colors(key):key).map(t=>'<span><i style="background:#'+t.slice(0,6)+'"></i>'+t.slice(7)+'</span>').join('');
  const k=typeof key==='string'?key:(file==='rivers'||file==='depth'?'water':file==='delta'?'change':'heightBands');

@@ -11,7 +11,7 @@
     // 模组总开关（仅影响新生成的区块）。
     "enabled": true,
 
-    // 随包默认参数对应 grand。游戏内用 /terra preset <名称> 应用并保存 vanilla_plus / grand / extreme 参数。
+    // 随包默认参数对应 grand。/terra preset <名称> 应用并保存 vanilla_plus / grand / extreme 参数，保留各功能开关。
     "preset": "grand",
 
     // 主世界宏观地形。内陆按地貌的绝对目标高度混合，沿海平滑过渡，内陆原版河谷参与塑形，自家河网最后下切。
@@ -36,7 +36,7 @@
         "mountainFactor": 0.85,
         // 峡谷网切深（offset 单位），台地分区内加深。正值同时启用按地势汇流的河网。
         "canyonDepth": 0.12,
-        // 高山主脊的目标参考 Y，默认主脊在 Y260–315 内变化；设为低于 260 可生成更低的主脊。
+        // 高山主脊目标 Y（160–315）。超过原生网格的部分从山体接续，设为 255 或更低可关闭接续。
         "peakHeight": 314,
         // 海岸保护带（原版 offset 范围）：低于 Min 不改动，高于 Max 完全生效。
         "oceanProtectionMin": -0.5,
@@ -176,7 +176,7 @@
         "screeChance": 55,
         // 火山锥铺玄武岩、黑石、凝灰岩，火口内为岩浆块与熔岩湖。
         "volcanicSurface": true,
-        // 每个 384 格网格选中湖泊候选的概率（百分比）。湖心水位取原版地表下两格，范围 Y=71–220。
+        // 每个 384 格网格选中湖泊候选的概率（百分比），0 关闭。湖泊和河道填水独立于 decoration.enabled。
         "tarnChance": 6,
         // 每区块生成崖壁瀑布的概率（百分比），火山锥上为熔岩瀑布。
         "waterfallChance": 10

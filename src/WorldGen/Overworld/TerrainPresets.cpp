@@ -128,16 +128,21 @@ bool applyTerrainPreset(Config& config, std::string_view presetName) {
         return false;
     }
 
+    // 预设只调整生成参数，保留服主选择的功能开关。
+    auto apply = [](auto& section, auto values) {
+        values.enabled = section.enabled;
+        section = values;
+    };
     auto overworld = preset->overworld;
-    overworld.enabled           = config.overworld.enabled;
     overworld.villages          = config.overworld.villages;
+    overworld.dungeons          = config.overworld.dungeons;
     overworld.volumetricTerrain = config.overworld.volumetricTerrain;
 
-    config.preset    = preset->name;
-    config.overworld = overworld;
-    config.landforms = preset->landforms;
-    config.coast     = preset->coast;
-    config.ocean     = preset->ocean;
+    config.preset = preset->name;
+    apply(config.overworld, overworld);
+    apply(config.landforms, preset->landforms);
+    apply(config.coast, preset->coast);
+    apply(config.ocean, preset->ocean);
 
     config.caves.cavernStrength   = preset->caves.cavernStrength;
     config.caves.fissureStrength  = preset->caves.fissureStrength;

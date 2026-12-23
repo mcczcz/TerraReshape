@@ -129,6 +129,9 @@ struct MacroTerrainTelemetry {
     OverworldNoises3d const* noises = nullptr
 ) noexcept;
 
+// 低于原生网格上沿或不属于山地时返回 -1。endY 是维度的排他上界。
+[[nodiscard]] int mountainTopY(Config const& cfg, float offset, float mountain, int endY = 320) noexcept;
+
 // Estimate preliminary surface Y from (offset, factor) using the vanilla BDS formula.
 [[nodiscard]] int estimatePreliminarySurfaceY(float offset, float factor, int minY = -64, int maxY = 320) noexcept;
 

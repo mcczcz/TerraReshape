@@ -612,6 +612,13 @@ LandformSurfaceProbe probeLandformSurface(
     return probe;
 }
 
+int mountainTopY(Config const& cfg, float offset, float mountain, int endY) noexcept {
+    if (!cfg.enabled || !cfg.overworld.enabled || !cfg.landforms.enabled || mountain <= 0.08f) return -1;
+    int const limit = std::min({cfg.overworld.peakHeight, 315, endY - 1});
+    if (limit < 256 || offset < 1.0f) return -1;
+    return std::min(limit, static_cast<int>(std::lround(offsetToY(offset))));
+}
+
 int estimatePreliminarySurfaceY(float offset, float factor, int minY, int maxY) noexcept {
     int const minCellY = minY / 8;
     int const cellSpan = (maxY - minY) / 8 - 8;

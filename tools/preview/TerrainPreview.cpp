@@ -147,7 +147,7 @@ Json report(Map const& map, Area area, uint64_t seed) {
     std::array<int,lakeNames.size()> lakes{};
     std::array<int,labels.size()> slopes{};
     std::array<int,3> change{};
-    std::array<int,10> bands{};
+    std::array<int,levels / 32> bands{};
     double totalChange = 0;
     for (auto const& p : samples) {
         landCount += p.reshapedInland();
@@ -165,7 +165,7 @@ Json report(Map const& map, Area area, uint64_t seed) {
         if (p.water == Water::Lake) ++lakes[size_t(p.lake)];
         ++slopes[slopeBin(p.slope)];
         ++change[p.delta() < 0 ? 0 : p.delta() == 0 ? 1 : 2];
-        ++bands[std::clamp((p.ground-bottom)/32,0,9)];
+        ++bands[std::clamp((p.ground-bottom)/32,0,int(bands.size())-1)];
         totalChange += std::abs(p.delta());
     }
 
@@ -187,7 +187,7 @@ Json report(Map const& map, Area area, uint64_t seed) {
         hits += hit;
     }
     Json stats{{"seed",seed},{"signedSeed",std::to_string(int64_t(seed))},{"center",{area.cx,area.cz}},
-               {"size",size},{"step",step},{"samples",samples.size()},
+               {"size",size},{"step",step},{"samples",samples.size()},{"topY",top},{"levels",levels},
                {"firstXZ",{area.x(0),area.z(0)}},{"lastXZ",{area.x(size-1),area.z(size-1)}},
                {"model","Offline estimate: quart grid, blended density, surface sculpt and planned water"},
                {"limitations","Approximate vanilla splines, noise, plains and sea fill. No caves, aquifers, chunk blending, detached-stone cleanup or block decoration."},
@@ -219,7 +219,7 @@ Json report(Map const& map, Area area, uint64_t seed) {
     for (size_t i = 0; i < water.size(); ++i) stats["water"][waterNames[i]] = share(water[i]);
     for (size_t i = 1; i < lakes.size(); ++i) stats["lakeKinds"][lakeNames[i]] = share(lakes[i]);
     for (size_t i = 0; i < slopes.size(); ++i) stats["slopeBins"][labels[i]] = share(slopes[i]);
-    for (int i = 0; i < 10; ++i) stats["heightBands"].push_back({{"fromY",bottom+32*i},{"toY",bottom+32*i+31},
+    for (int i = 0; i < int(bands.size()); ++i) stats["heightBands"].push_back({{"fromY",bottom+32*i},{"toY",bottom+32*i+31},
                                                               {"count",bands[i]},{"percent",100.0*bands[i]/samples.size()}});
     auto location = [&](auto less) {
         auto const it = std::max_element(samples.begin(),samples.end(),less);

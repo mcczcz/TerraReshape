@@ -8,12 +8,15 @@
 
 #include "WorldGen/Overworld/CaveOverhaul.h"
 #include "WorldGen/Overworld/Hydrology.h"
+#include "WorldGen/Overworld/MacroTerrain.h"
 #include "WorldGen/Overworld/TerrainVolume.h"
 #include "WorldGen/Overworld/Strongholds.h"
 #include "WorldGen/Overworld/Villages.h"
 #include "ll/api/memory/Hook.h"
 #include "mc/world/level/BlockVolumeTarget.h"
 #include "mc/world/level/BlockSource.h"
+#include "mc/world/level/ChunkBlockPos.h"
+#include "mc/world/level/dimension/Dimension.h"
 #include "mc/world/level/IBlockWorldGenAPI.h"
 #include "mc/world/level/biome/Biome.h"
 #include "mc/world/level/chunk/LevelChunk.h"
@@ -22,6 +25,9 @@
 #include "mc/world/level/levelgen/v1/OverworldGeneratorMultinoise.h"
 
 #include <memory>
+#include <algorithm>
+#include <array>
+#include <cmath>
 #include <optional>
 #include <unordered_map>
 #include <utility>
@@ -33,6 +39,83 @@ namespace {
 
 using decoration::ChunkDecorator;
 using decoration::palette;
+
+// 原版 loadChunk 只把 Y=-64..255 的临时体积写入下方 20 个子区块，随后重算高度图。
+// 仅在高山接近网格顶时扩展工作副本，让地表绘制直接读到完整山体。
+bool paintHighMountains(
+    LevelChunk& chunk, BlockVolume& box, core::GeneratorBinding const& binding,
+    std::shared_ptr<Config const> const& cfg, bool paintRiverBars
+) {
+    TerrainVolume const base(box);
+    int const end = chunk.mDimension.mHeightRange->mMax;
+    if (base.end != 256 || end <= base.end || !binding.noises || !cfg->overworld.enabled
+        || !cfg->landforms.enabled || cfg->overworld.peakHeight < 256 || !isOverworldMacroHookActive()) return false;
+
+    auto const& heights = chunk.mPreWorldGenHeightmap.get();
+    if (heights && std::ranges::none_of(*heights, [](short h) { return h > 240; })) return false;
+
+    auto const& cp = chunk.mPosition.get();
+    std::array<BiomeTerrain, 25> grid{};
+    bool high = false;
+    for (int i = 0; i <= 4; ++i) {
+        for (int j = 0; j <= 4; ++j) {
+            auto& t = grid[i * 5 + j];
+            t = probeBiomeTerrain(cfg, cp.x * 4 + i, cp.z * 4 + j, binding.seed, *binding.noises);
+            high |= t.offset >= 1.0f;
+        }
+    }
+    if (!high) return false;
+
+    auto const& pal = palette();
+    if (!pal.stone || !pal.air) return false;
+    int const height = end - base.bottom;
+    int const lower = base.end - base.bottom;
+    std::vector<Block const*> blocks(256 * height, pal.air);
+    BlockVolume full{};
+    full.mBlocks->mBegin = blocks.data();
+    full.mBlocks->mEnd = blocks.data() + blocks.size();
+    full.mWidth = full.mDepth = 16;
+    full.mHeight = height;
+    full.mDimensionBottom = base.bottom;
+    full.mInitBlock = pal.air;
+    TerrainVolume const terrain(full);
+    bool extended = false;
+    for (int x = 0; x < 16; ++x) {
+        for (int z = 0; z < 16; ++z) {
+            std::copy_n(&base.at(x, base.bottom, z), lower, &terrain.at(x, base.bottom, z));
+            int const i = (x / 4) * 5 + z / 4;
+            float const fx = (x % 4) * 0.25f, fz = (z % 4) * 0.25f;
+            auto sample = [&](float BiomeTerrain::*field) {
+                return std::lerp(std::lerp(grid[i].*field, grid[i+5].*field, fx),
+                                 std::lerp(grid[i+1].*field, grid[i+6].*field, fx), fz);
+            };
+            int const target = mountainTopY(*cfg, sample(&BiomeTerrain::offset), sample(&BiomeTerrain::mountain), end);
+            if (target < base.end) continue;
+            int y = base.end - 1;
+            while (y >= 240 && base.at(x, y, z) == pal.air) --y;
+            if (y < 240 || !pal.ground.contains(*base.at(x, y, z))) continue;
+            for (++y; y <= target; ++y) terrain.at(x, y, z) = pal.stone;
+            if (heights && heights->size() >= 256) (*heights)[z * 16 + x] = static_cast<short>(target + 1);
+            extended = true;
+        }
+    }
+    if (!extended) return false;
+    if (cfg->decoration.enabled) decoration::paintSurface(chunk, terrain, binding, cfg, paintRiverBars);
+
+    // 下方仍交给原版提交。上方用区块局部高度写入，随后由原版统一计算光照高度图。
+    for (int x = 0; x < 16; ++x) {
+        for (int z = 0; z < 16; ++z) {
+            std::copy_n(&terrain.at(x, base.bottom, z), lower, &base.at(x, base.bottom, z));
+            for (int y = base.end; y < end; ++y) {
+                auto* block = terrain.at(x, y, z);
+                if (block != pal.air)
+                    chunk.setBlockSimple({static_cast<uchar>(x), ChunkLocalHeight{static_cast<short>(y - base.bottom)},
+                                          static_cast<uchar>(z)}, *block);
+            }
+        }
+    }
+    return true;
+}
 
 // 同一轮原版装饰可以在邻块种树。按树根所属区块缓存地表采样，
 // 生命周期限于本线程的装饰调用，不影响玩家种树或催熟树苗。
@@ -117,15 +200,14 @@ LL_TYPE_INSTANCE_HOOK(TerrainSurfaceHook, ll::memory::HookPriority::Normal, Over
     &OverworldGenerator::$decorateWorldGenLoadChunk, void, Biome const& biome, LevelChunk& chunk,
     BlockVolumeTarget& target, Random& random, ChunkPos const& cp) {
     auto cfg = ConfigManager::getInstance().snapshot();
-    if (cfg->enabled && cfg->decoration.enabled) {
+    if (cfg->enabled && (cfg->decoration.enabled || cfg->overworld.enabled)) {
         auto binding = core::WorldContext::getInstance().find(this);
-        TerrainVolume volume(target.mBlockVolume);
-        if (binding && volume.isChunk()) {
-            bool const blending = chunkPosNeedsBlending(cp);
-            if (!blending) {
-                bool const paintRiverBars = cfg->overworld.enabled && cfg->overworld.canyonDepth > 0;
+        BlockVolume& box = target.mBlockVolume;
+        TerrainVolume volume(box);
+        if (binding && volume.isChunk() && !chunkPosNeedsBlending(cp)) {
+            bool const paintRiverBars = cfg->overworld.enabled && cfg->overworld.canyonDepth > 0;
+            if (!paintHighMountains(chunk, box, *binding, cfg, paintRiverBars) && cfg->decoration.enabled)
                 decoration::paintSurface(chunk, volume, *binding, cfg, paintRiverBars);
-            }
         }
     }
     origin(biome, chunk, target, random, cp);

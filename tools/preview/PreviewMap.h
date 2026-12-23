@@ -8,7 +8,7 @@
 namespace preview {
 using namespace terra_reshape;
 
-constexpr int bottom = -64, top = 256, levels = top - bottom + 1;
+constexpr int bottom = -64, top = 319, levels = top - bottom + 1;
 constexpr std::array gateNames{"inlandMask", "reliefGate", "nonVanilla", "presence", "profileStrength", "targetBlend",
                                "viewCoverage", "summitAnchor", "canyonKeep", "coastKeep", "lakeKeep", "riverCenterKeep"};
 using Gates = std::array<float, gateNames.size()>;

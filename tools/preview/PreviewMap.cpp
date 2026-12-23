@@ -60,6 +60,7 @@ using Density = std::array<float, 41>;
 
 struct Column {
     Density original{}, shaped{};
+    float offset{}, mountain{};
     LandformWeights landforms{};
     CoastWeights coast{};
     Gates gates{};
@@ -113,6 +114,8 @@ struct Sampler {
             sculptSurfaceColumn(col.shaped.data(),x,z,surfaceY,m.sculpt,cfg,seed,input);
         if (enabled && surfaceY >= 40 && cfg->overworld.volumetricTerrain)
             sculptVolumeLandforms(col.shaped.data(),x,z,surfaceY,m.sculpt,cfg,seed,input);
+        col.offset = m.reshapedOffset;
+        col.mountain = m.biome.mountain;
         return col;
     }
 
@@ -138,6 +141,8 @@ struct Sampler {
             out.scrub += w*src.scrub;
             out.talus += w*src.talus;
             out.river += w*src.river;
+            out.offset += w * src.offset;
+            out.mountain += w * src.mountain;
         }
         return out;
     }
@@ -150,7 +155,7 @@ struct Sampler {
             p.depth = oldTop - p.ground;
             p.water = Water::SeaLevel;
         }
-        if (!cfg->enabled || !cfg->overworld.enabled || !cfg->decoration.enabled ||
+        if (!cfg->enabled || !cfg->overworld.enabled ||
             (cfg->overworld.canyonDepth <= 0 && cfg->decoration.tarnChance <= 0)) return;
         auto const lake = lakeAt(cfg,input,x,z,seed);
         RiverStage river{};
@@ -203,6 +208,11 @@ struct Sampler {
         p.talus = col.talus;
         p.river = col.river;
         waterAt(p,x,z,section);
+        if (p.ground >= 240 && !p.depth) {
+            int const peak = mountainTopY(*cfg, col.offset, col.mountain, top + 1);
+            if (section) for (int y = p.ground + 1; y <= peak; ++y) (*section)[y - bottom] = true;
+            p.ground = std::max(p.ground, peak);
+        }
         return p;
     }
 };

@@ -111,7 +111,8 @@ Column columnAt(World const& world, Snapshot const& cfg, int qx, int qz, Entry c
         if (cfg->caves.enabled)
             caveRegion = noise::fbm2D(x / 320.0, z / 320.0, noise::deriveSeed(world.seed, 0xCAFE102ull), 3);
     }
-    int const height = estimatePreliminarySurfaceY(entry.offset, entry.factor, world.minY, world.maxY);
+    int const peak = mountainTopY(*cfg, entry.offset, t.mountain, world.maxY);
+    int const height = peak >= 256 ? peak : estimatePreliminarySurfaceY(entry.offset, entry.factor, world.minY, world.maxY);
     Column column{t, entry, x, z, height, std::hypot(dx, dz), dx * world.windX + dz * world.windZ, caveRegion, arch};
     column.surface = classifySurface(column, *cfg, world);
     return column;

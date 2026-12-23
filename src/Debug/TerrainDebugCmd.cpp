@@ -124,7 +124,8 @@ void registerCommandsNow() {
             auto const config = ConfigManager::getInstance().snapshot();
             auto const eval = worldgen::evaluateOverworldMacro(config, pos.x, pos.z, seed, vOffset, vFactor, vJag, noises);
             int const  baseY = worldgen::estimatePreliminarySurfaceY(eval.vanillaOffset, eval.vanillaFactor);
-            int const  newY  = worldgen::estimatePreliminarySurfaceY(eval.reshapedOffset, eval.reshapedFactor);
+            int const peak = worldgen::mountainTopY(*config, eval.reshapedOffset, eval.biome.mountain);
+            int const newY = peak >= 256 ? peak : worldgen::estimatePreliminarySurfaceY(eval.reshapedOffset, eval.reshapedFactor);
 
             std::string landforms;
             for (size_t i = 0; i < worldgen::kLandformCount; ++i) {
