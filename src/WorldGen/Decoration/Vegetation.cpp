@@ -51,6 +51,7 @@ void ChunkDecorator::placeCliffVines(int x, int z) {
 }
 
 void ChunkDecorator::placeDrownedSnag(int x, int z) {
+    if (mVillage && mVillage->excludesTree(x, z)) return;
     auto const& c = col(x, z);
     auto const h = hashAt(x, c.waterY, z, 0xD39Bu);
     if (!mPal.oak.log || !mPal.water || nearBlockedColumn(x, z) || c.shaded

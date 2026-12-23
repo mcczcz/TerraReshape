@@ -60,6 +60,8 @@ VillageStyle const* styleFor(std::string_view biome) {
 
 Point normal(Point d) { return {-d.second, d.first}; }
 
+constexpr Point dirs[] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+
 struct Surface {
     int  ground, top;
     bool valid;
@@ -136,37 +138,62 @@ bool road(Plan& plan, Survey& survey, Point start, Point dir, int distance, int 
         overWater = s.top > s.ground ? overWater + 1 : 0;
         if (overWater > 7 && plan.style != &marsh) return false;
         int target = s.top + (plan.style == &marsh || plan.style == &jungle || s.top != s.ground);
+        // 交叉路口已有的路面不会被支路替换，下坡的第一排台阶留在支路内。
+        bool atJunction = i == 1 || plan.lanes.contains(shift(p, dir, -1));
         if (!plan.lots.empty() && plan.lots.front().name == "square") {
             auto const& square = plan.lots.front();
-            if (std::abs(p.first - square.center.first) <= 4 && std::abs(p.second - square.center.second) <= 4)
-                target = square.floor;
+            int radius = std::max(std::abs(p.first - square.center.first), std::abs(p.second - square.center.second));
+            if (radius <= 4) target = square.floor;
+            // 广场模板会覆盖边缘的路面，出广场的第一级也要放在模板外。
+            if (radius == 5) atJunction = true;
         }
-        if (auto existing = plan.lanes.find(p); existing != plan.lanes.end()) target = existing->second.y;
+        auto existing = plan.lanes.find(p);
+        if (existing != plan.lanes.end()) target = existing->second.y;
+        else if (atJunction) target = std::max(target, profile.back());
         if (i == distance && endY) target = *endY;
         int y = std::clamp(target, profile.back() - 1, profile.back() + 1);
         if (endY && std::abs(*endY - y) > distance - i) {
             y = profile.back() + (*endY > profile.back() ? 1 : -1);
         }
+        if (atJunction && existing == plan.lanes.end() && y < profile.back()) return false;
         if (std::abs(y - target) > 2 || (i == distance && endY && y != *endY)) return false;
         profile.push_back(y);
     }
+    // 单格凸起两侧都要下坡，削平这一格，避免其中一侧留下整格落差。
+    for (int i = 1; i < distance; ++i)
+        if (profile[i - 1] < profile[i] && profile[i + 1] < profile[i]
+            && !plan.lanes.contains(shift(start, dir, i))) --profile[i];
     std::map<Point, Lane> proposed;
     for (int i = 0; i <= distance; ++i) {
         int   y = profile[i];
-        Point uphill{};
-        if (i < distance && profile[i + 1] > y) uphill = dir;
-        else if (i > 0 && profile[i - 1] > y) uphill = {-dir.first, -dir.second};
         for (int side = -1; side <= 1; ++side) {
             Point p = shift(shift(start, dir, i), normal(dir), side);
             auto  s = survey.at(p);
             if (!s.valid || s.top - s.ground > 4 || s.ground < y - 6 || s.top > y + 2) return false;
             auto existing = plan.lanes.find(p);
             if (existing != plan.lanes.end() && existing->second.y != y) return false;
-            proposed.emplace(p, Lane{y, uphill, s.top > s.ground});
+            proposed.emplace(p, Lane{y, {}, s.top > s.ground});
         }
     }
     plan.lanes.merge(proposed);
     return true;
+}
+
+// 各段合并后再看四邻，避免转角和支路沿用先铺那段路的方向。
+// 楼梯的高半阶背向低一格的邻居，多向下坡的交点留作平台。
+void orientRoadStairs(Plan& plan) {
+    for (auto& [p, lane] : plan.lanes) {
+        if (lane.originalGround) continue; // 原版街道由完整的街面高程表定向。
+        for (auto d : dirs) {
+            auto neighbor = plan.lanes.find(shift(p, d, 1));
+            if (neighbor == plan.lanes.end() || neighbor->second.y != lane.y - 1) continue;
+            if (lane.uphill != Point{}) {
+                lane.uphill = {};
+                break;
+            }
+            lane.uphill = {-d.first, -d.second};
+        }
+    }
 }
 
 bool connectLot(Plan& plan, Survey& survey, Point junction, Point dir, int roadY, int doorY) {
@@ -218,12 +245,6 @@ int streetLevel(std::map<Point, int> const& heights, Point p) {
 // 在实际街面（含转角、岔路和跨区块接头）上传播每格一级的坡度限制。
 // 两侧高程包络取中点，山坡两端分摊挖方和填方；宅门和广场入口优先固定。
 std::map<Point, int> streetGrades(NativeVillage const& village, Survey& survey, Plan& plan) {
-    constexpr Point dirs[] = {
-        {1,  0 },
-        {-1, 0 },
-        {0,  1 },
-        {0,  -1}
-    };
     std::map<Point, int> heights, anchors, water;
     for (Point p : village.pavement) {
         auto s = survey.at(p);
@@ -422,6 +443,7 @@ Plan newVillage(OverworldGeneratorMultinoise& gen, BlockSource& region, Point ce
         plan.lots[i + 1].name = i < jobs ? buildings[i] : houses[(i - jobs) % houses.size()];
     auto lots = std::span{plan.lots}.subspan(1);
     shuffleBySeed(lots, noise::deriveSeed(roll, 3));
+    orientRoadStairs(plan);
     return plan;
 }
 
@@ -568,6 +590,7 @@ Plan extendVillage(
             break;
         }
     }
+    orientRoadStairs(plan);
     return plan;
 }
 

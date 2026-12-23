@@ -3,6 +3,7 @@
 #include "WorldGen/Decoration/TerrainColumns.h"
 
 #include "WorldGen/Overworld/CaveOverhaul.h"
+#include "WorldGen/Overworld/Villages.h"
 #include "mc/world/level/BlockSource.h"
 
 #include <optional>
@@ -19,8 +20,8 @@ enum class TreeForm { Upright, Windswept, Spreading, Giant, Forked, Umbrella, Ti
 class ChunkDecorator : private TerrainColumns {
 public:
     ChunkDecorator(LevelChunk& chunk, BlockSource& region, uint64_t seed, OverworldNoises3d const* noises,
-                   std::shared_ptr<Config const> const& config)
-    : TerrainColumns(chunk, seed, noises, config), mRegion(region) {}
+                   std::shared_ptr<Config const> const& config, VillageChunk const* village = nullptr)
+    : TerrainColumns(chunk, seed, noises, config), mRegion(region), mVillage(village) {}
 
     void run(std::optional<BreachSite> const& breach);
     void placeWaysideSite(::OverworldGeneratorMultinoise& generator);
@@ -29,6 +30,7 @@ public:
 
 private:
     ::BlockSource& mRegion;
+    VillageChunk const* mVillage;
     std::optional<std::array<float, 2>> mFallDirection;
 
     [[nodiscard]] ::BlockPos pos(int x, int y, int z) const { return ::BlockPos{mMinX + x, y, mMinZ + z}; }

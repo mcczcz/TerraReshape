@@ -23,6 +23,7 @@
 
 #include <memory>
 #include <optional>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -39,15 +40,25 @@ struct TreePlacementArea {
     ::ChunkViewSource& view;
     core::GeneratorBinding binding;
     std::shared_ptr<Config const> const& config;
+    ::OverworldGeneratorMultinoise* generator;
+    std::unordered_map<::ChunkPos, VillageChunk> villages;
     std::optional<::BlockSource> region;
     ::LevelChunk* sampledChunk{};
     std::unique_ptr<ChunkDecorator> sampled;
 
+    VillageChunk const& villageAt(::BlockSource& source, ::ChunkPos const& cp) {
+        auto [it, added] = villages.try_emplace(cp);
+        if (added) it->second = planVillages(*generator, source, cp, binding.seed);
+        return it->second;
+    }
+
     bool allows(::IBlockWorldGenAPI const& target, ::BlockPos const& foot) {
         if (foot.y <= target.getMinHeight()) return false;
+        if (!region) region.emplace(*view.mLevel, *view.mDimension, view, false, true, false, false);
+        if (generator && villageAt(*region, ChunkPos{foot}).excludesTree(foot.x, foot.z)) return false;
+        if (!config->decoration.enabled) return true;
         auto const& base = target.getBlock({foot.x, foot.y - 1, foot.z});
         if (palette().barrenTreeBase.contains(base)) return false;
-        if (!region) region.emplace(*view.mLevel, *view.mDimension, view, false, true, false, false);
         auto* chunk = region->getChunkAt(foot);
         if (!chunk) return true;
         if (sampledChunk != chunk) {
@@ -66,11 +77,16 @@ LL_TYPE_INSTANCE_HOOK(
     &OverworldGenerator::$decorationPostProcessChunk, bool, ::ChunkViewSource& view
 ) {
     auto const config = ConfigManager::getInstance().snapshot();
-    if (!config->enabled || !config->decoration.enabled) return origin(view);
+    bool const villages = config->overworld.enabled && config->overworld.villages;
+    if (!config->enabled || (!config->decoration.enabled && !villages)) return origin(view);
     auto const& ctx = core::WorldContext::getInstance();
     auto binding = ctx.find(this);
     if (!binding) binding = core::GeneratorBinding{ctx.latestSeed(core::DimensionKind::Overworld)};
-    TreePlacementArea area{view, *binding, config};
+    // 只有多噪声主世界生成器绑定了地形噪声。
+    auto* generator = villages && binding->noises ? static_cast<OverworldGeneratorMultinoise*>(
+        static_cast<OverworldGenerator*>(this)) : nullptr;
+    if (!generator && !config->decoration.enabled) return origin(view);
+    TreePlacementArea area{view, *binding, config, generator};
     struct RestoreScope {
         TreePlacementArea* previous;
         ~RestoreScope() { treePlacementArea = previous; }
@@ -128,25 +144,30 @@ LL_TYPE_INSTANCE_HOOK(
 ) {
     origin(biome, chunk, region, random);
     auto const config = ConfigManager::getInstance().snapshot();
-    if (config->enabled && config->decoration.enabled) {
-        auto const& ctx     = core::WorldContext::getInstance();
-        auto const  binding = ctx.find(this);
+    if (!config->enabled) return;
+    auto const& ctx     = core::WorldContext::getInstance();
+    auto const  binding = ctx.find(this);
+    auto const& cp      = chunk.mPosition.get();
+    VillageChunk local;
+    auto const* village = &local;
+    if (binding && config->overworld.enabled && config->overworld.villages) {
+        if (treePlacementArea && treePlacementArea->generator == static_cast<OverworldGeneratorMultinoise*>(this))
+            village = &treePlacementArea->villageAt(region, cp);
+        else local = planVillages(*this, region, cp, binding->seed);
+    }
+    if (config->decoration.enabled) {
         uint64_t const seed = binding ? binding->seed : ctx.latestSeed(core::DimensionKind::Overworld);
         auto const* noises = binding ? binding->noises : nullptr;
-        auto const& cp = chunk.mPosition.get();
         if (!chunkPosNeedsBlending(cp)) {
             auto const breach = noises
                 ? BreachSite::sample(config, cp.x * 16, cp.z * 16, seed, *noises) : std::nullopt;
-            ChunkDecorator decorator{chunk, region, seed, noises, config};
+            ChunkDecorator decorator{chunk, region, seed, noises, config, village};
             decorator.run(breach);
             if (config->overworld.enabled && config->decoration.waysideSites && !breach && binding)
                 decorator.placeWaysideSite(*this);
         }
     }
-    if (config->enabled && config->overworld.enabled && config->overworld.villages) {
-        if (auto binding = core::WorldContext::getInstance().find(this))
-            decorateVillages(*this, region, chunk.mPosition.get(), binding->seed);
-    }
+    village->place(region, cp);
 }
 
 } // namespace

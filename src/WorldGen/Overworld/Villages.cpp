@@ -9,6 +9,9 @@
 #include "mc/world/level/BlockSource.h"
 #include "mc/world/level/Level.h"
 #include "mc/world/level/block/Block.h"
+#include "mc/world/level/block/VanillaStates.h"
+#include "mc/world/level/block/WeirdoDirection.h"
+#include "mc/world/level/block/states/BlockStateVariant.h"
 #include "mc/world/level/chunk/LevelChunk.h"
 #include "mc/world/level/dimension/Dimension.h"
 #include "mc/world/level/levelgen/structure/StructureFeature.h"
@@ -96,8 +99,6 @@ std::string villageKey(std::string_view style, Point p) {
 void render(Plan const& plan, BlockSource& region, ChunkPos cp) {
     if (plan.lots.empty() && plan.lanes.empty()) return;
     auto load = [&](std::string_view name) -> StructureTemplate& { return villageTemplate(region, *plan.style, name); };
-    // 确认启用模板包之后才改写街面。
-    if (!plan.lots.empty() && load(plan.lots.front().name).rawSize().x != 9) return;
     auto* paving = material(plan.style->paving);
     auto* base   = material(plan.style->foundation);
     auto* air    = material("air");
@@ -105,6 +106,23 @@ void render(Plan const& plan, BlockSource& region, ChunkPos cp) {
     auto put = [&](Point p, int y, Block const& b) {
         region.setBlockAndRetainCompatibleBlockActor({p.first, y, p.second}, b, 2);
     };
+    // 修剪从外侧伸进来的低枝和藤蔓，保留高处树冠与相邻建筑的木柱。
+    auto trim = [&](Point p, int bottom, int top) {
+        for (int y = bottom; y <= top; ++y) {
+            auto const& name = region.getBlock({p.first, y, p.second}).getTypeName();
+            if (name.ends_with("_leaves") || name == "minecraft:leaves" || name == "minecraft:leaves2"
+                || name == "minecraft:vine") put(p, y, *air);
+        }
+    };
+    for (auto const& lot : plan.lots) {
+        for (int dx = -5; dx <= 5; ++dx) {
+            for (int dz = -5; dz <= 5; ++dz) {
+                if (std::max(std::abs(dx), std::abs(dz)) != 5) continue;
+                auto p = shift(lot.center, {dx, dz}, 1);
+                if (chunkOf(p) == cp) trim(p, lot.floor, lot.floor + 5);
+            }
+        }
+    }
     auto support = [&](Point p, int y, int depth = 8) {
         for (int n = 1; n <= depth; ++n) {
             BlockPos pos{p.first, y - n, p.second};
@@ -113,22 +131,20 @@ void render(Plan const& plan, BlockSource& region, ChunkPos cp) {
         }
     };
     bool stilts = plan.style == &marsh || plan.style == &jungle;
+    auto* stairs = material(stilts ? "jungle_stairs" : plan.style->name == "desert" ? "sandstone_stairs"
+                                          : plan.style->name == "snowy" ? "spruce_stairs" : "stone_stairs");
     auto* decking = material(plan.style->name == "snowy" || plan.style->name == "taiga" ? "spruce_planks" : "oak_planks");
     for (auto const& [p, lane] : plan.lanes) {
         if (chunkOf(p) != cp) continue;
         auto* surface = paving;
-        if (lane.uphill != Point{}) {
-            int          dir = lane.uphill.first > 0 ? 0 : lane.uphill.first < 0 ? 1 : lane.uphill.second > 0 ? 2 : 3;
-            HashedString stairs{stilts ? "minecraft:jungle_stairs"
-                                : plan.style->name == "desert" ? "minecraft:sandstone_stairs"
-                                : plan.style->name == "snowy"  ? "minecraft:spruce_stairs"
-                                                                : "minecraft:stone_stairs"};
-            Block::BlockStatesType states{
-                {"weirdo_direction", dir                },
-                {"upside_down_bit",  false              },
-                {"minecraft:corner", std::string("none")}
-            };
-            if (auto* step = Block::tryGetFromRegistry(stairs, states).as_ptr()) surface = step;
+        if (stairs && lane.uphill != Point{}) {
+            auto dir = lane.uphill.first > 0  ? WeirdoDirection::East
+                     : lane.uphill.first < 0  ? WeirdoDirection::West
+                     : lane.uphill.second > 0 ? WeirdoDirection::South
+                                              : WeirdoDirection::North;
+            // 沿用默认正放直梯，只设置高半阶的朝向。
+            if (auto step = stairs->setState(VanillaStates::WeirdoDirection(), static_cast<int>(dir)))
+                surface = step.as_ptr();
         }
         if (lane.overWater && lane.uphill == Point{} && !stilts && decking) surface = decking;
         // 原版桥常只有三格宽，四格间隔可能整段错过桥墩。
@@ -137,6 +153,7 @@ void render(Plan const& plan, BlockSource& region, ChunkPos cp) {
             support(p, lane.y, lane.originalGround ? std::max(1, lane.y - *lane.originalGround) : 8);
         put(p, lane.y, *surface);
         for (int dy = 1; dy <= 3; ++dy) put(p, lane.y + dy, *air);
+        trim(p, lane.y + 4, lane.y + 5);
         // 深挖时清到原街面，遇到非地形方块就停，保留上方结构。
         if (lane.originalGround) {
             for (int y = lane.y + 4; y <= *lane.originalGround; ++y) {
@@ -216,16 +233,16 @@ std::shared_ptr<Plan const> settlement(
 
 } // namespace
 
-void decorateVillages(OverworldGeneratorMultinoise& gen, BlockSource& region, ChunkPos const& cp, uint64_t seed) {
+VillageChunk planVillages(OverworldGeneratorMultinoise& gen, BlockSource& region, ChunkPos const& cp, uint64_t seed) {
     auto cfg = ConfigManager::getInstance().snapshot();
-    if (!cfg->enabled || !cfg->overworld.enabled || !cfg->overworld.villages || gen.chunkPosNeedsBlending(cp)) return;
+    if (!cfg->enabled || !cfg->overworld.enabled || !cfg->overworld.villages || gen.chunkPosNeedsBlending(cp)) return {};
     auto* features = gen.getStructureFeatureOfType(VanillaStructureFeatureType::Village());
-    if (!features) return;
+    if (!features) return {};
     int                        ox = cp.x * 16, oz = cp.z * 16;
     int                        gx = cell(cp.x), gz = cell(cp.z);
     Point                      center    = candidateCenter(gx, gz, seed);
     ChunkPos                   candidate = chunkOf(center);
-    bool                       nearby    = std::abs(candidate.x - cp.x) <= 2 && std::abs(candidate.z - cp.z) <= 2;
+    bool                       nearby    = std::abs(candidate.x - cp.x) <= 3 && std::abs(candidate.z - cp.z) <= 3;
     std::vector<NativeVillage> native;
     std::vector<std::shared_ptr<Plan const>> streetPlans;
     BoundingBox                              search{
@@ -255,10 +272,39 @@ void decorateVillages(OverworldGeneratorMultinoise& gen, BlockSource& region, Ch
         });
         streetPlans.push_back(std::move(plan));
     }
-    for (auto const& plan : streetPlans) render(*plan, region, cp);
     if (nearby) {
-        if (auto plan = settlement(gen, region, center, seed, *features, cfg)) render(*plan, region, cp);
+        if (auto plan = settlement(gen, region, center, seed, *features, cfg)) streetPlans.push_back(std::move(plan));
     }
+    VillageChunk result;
+    // 按树根所在区块裁剪，邻块的树冠也要给门廊和路面留出空间。
+    auto reserve = [&](Point p, int radius) {
+        int x = p.first - ox, z = p.second - oz;
+        for (int i = std::max(0, x - radius); i <= std::min(15, x + radius); ++i)
+            for (int j = std::max(0, z - radius); j <= std::min(15, z + radius); ++j)
+                result.treeClearance.set(i * 16 + j);
+    };
+    for (auto const& plan : streetPlans) {
+        if (plan->lots.empty() && plan->lanes.empty()) continue;
+        // 缺少模板包时不改街面，也不为未生成的房屋清林。
+        if (!plan->lots.empty() && villageTemplate(region, *plan->style, plan->lots.front().name).rawSize().x != 9)
+            continue;
+        bool intersects = false;
+        for (auto const& lot : plan->lots) {
+            reserve(lot.center, 4 + 4);
+            intersects |= lot.center.first + 5 >= ox && lot.center.first - 5 <= ox + 15
+                       && lot.center.second + 5 >= oz && lot.center.second - 5 <= oz + 15;
+        }
+        for (auto const& [p, lane] : plan->lanes) {
+            reserve(p, 3);
+            intersects |= chunkOf(p) == cp;
+        }
+        if (intersects) result.plans.push_back(plan);
+    }
+    return result;
+}
+
+void VillageChunk::place(BlockSource& region, ChunkPos const& cp) const {
+    for (auto const& plan : plans) render(*plan, region, cp);
 }
 
 std::optional<VillageLocation>

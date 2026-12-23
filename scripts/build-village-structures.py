@@ -19,6 +19,31 @@ PALETTES = {
     "snowy": ("spruce", "white_terracotta", "stone_bricks", "blue_wool"),
 }
 
+# Bedrock PaletteColor，按村型和户型搭配，顺序与模板中的床位一致。
+DYES = ("white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray",
+        "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black")
+BED_COLORS = {
+    "plateau": {
+        "house": ("orange", "yellow"), "longhouse": ("brown", "white"),
+        "veranda": ("red", "orange"), "tower_house": ("yellow", "cyan"),
+    },
+    "alpine": {
+        "house": ("green", "white"), "longhouse": ("blue", "light_gray"),
+        "veranda": ("light_blue", "green"), "tower_house": ("purple", "gray"),
+        "wayhouse": ("brown",),
+    },
+    "marsh": {
+        "house": ("cyan", "light_gray"), "longhouse": ("green", "brown"),
+        "veranda": ("blue", "light_blue"), "tower_house": ("cyan", "purple"),
+    },
+    "jungle": {
+        "house": ("lime", "yellow"), "longhouse": ("green", "orange"),
+        "veranda": ("pink", "magenta"), "tower_house": ("cyan", "lime"),
+    },
+    "taiga": {"hunters_lodge": ("brown", "green")},
+    "snowy": {"warmhouse": ("light_blue", "blue")},
+}
+
 
 def block_states(name):
     states = {}
@@ -46,8 +71,9 @@ def block_states(name):
 
 
 class Blueprint:
-    def __init__(self, style):
+    def __init__(self, style, name):
         self.style = style
+        self.bed_colors = iter(BED_COLORS.get(style, {}).get(name, ()))
         wood, self.wall, self.base, self.cloth = PALETTES[style]
         self.plank, self.post, self.fence = wood + "_planks", wood + "_log", wood + "_fence"
         self.palette = []
@@ -73,11 +99,12 @@ class Blueprint:
             self.fill(x, 1, z, x, height, z, self.post)
 
     def bed(self, x, z):
+        color = DYES.index(next(self.bed_colors))
         for dz, head in [(0, 0), (1, 1)]:
             self.put(x, 1, z + dz, "bed", direction=Int(0), head_piece_bit=Byte(head), occupied_bit=Byte(0))
             index = (x * HEIGHT + 1) * SIZE + z + dz
             self.actors[str(index)] = Compound({"block_entity_data": Compound({
-                "id": String("Bed"), "color": Byte(14), "x": Int(x), "y": Int(1), "z": Int(z + dz),
+                "id": String("Bed"), "color": Byte(color), "x": Int(x), "y": Int(1), "z": Int(z + dz),
                 "isMovable": Byte(1),
             })})
 
@@ -177,7 +204,7 @@ class Blueprint:
 
 
 def make(style, name):
-    b = Blueprint(style)
+    b = Blueprint(style, name)
     wet = style in {"marsh", "jungle"}
     b.fill(0, 0, 0, 8, 0, 8, b.plank if wet else b.base)
     # Explicit air gives each interior, door and roof clearance in wooded terrain.

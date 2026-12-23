@@ -235,6 +235,7 @@ void ChunkDecorator::tryGroveTree(uint32_t h, bool companion) {
     int const margin = giantCandidate ? 5 : 3;
     int const span = 16 - 2 * margin;
     int const x = margin + h % span, z = margin + noise::rehash(h, 1) % span;
+    if (mVillage && mVillage->excludesTree(x, z)) return;
     auto const& c = col(x, z);
     float const timber = treeLineAt(x, z);
     int const slope = groundSlope(x, z);
