@@ -45,6 +45,7 @@ ProvinceClimate sampleProvinceClimate(
         noise::smoothstep(0.0f, 0.45f, humidity),
         noise::smoothstep(-0.11f, 0.30f, continentalness) * (1.0f - noise::smoothstep(-0.5f, 0.2f, erosion)),
         1.0f - noise::smoothstep(-0.20f, -0.08f, continentalness),
+        noise::smoothstep(0.08f, 0.42f, temperature),
     };
     cache[next] = {&noises, worldSeed, x, z, climate};
     next = (next + 1) % cache.size();

@@ -53,7 +53,8 @@ void savePng(fs::path const& path, int width, int height, std::vector<uint32_t>&
 constexpr std::array<uint32_t,kLandformCount> landColors{
     0xe0dbbf,0x95bd73,0xdba55a,0x947abc,0x238977,0x94ced4,0xc57357,0x685b8a,0xa7323a,0xe38832,0x503642};
 constexpr std::array<uint32_t,kCoastStyleCount> coastColors{
-    0xe9e5dc,0x855a47,0x6f8ea8,0x276594,0x197877,0xc14532,0x41c8b4,0x2a2855,0xeec776,0xd68b47,0x9b85c1};
+    0xe9e5dc,0x855a47,0x6f8ea8,0x276594,0x197877,0xc14532,0x41c8b4,0x2a2855,0xeec776,0xd68b47,0x9b85c1,
+    0x849d62,0x823b62,0xffefa1,0x516c79,0x50a25c};
 constexpr std::array<uint32_t,size_t(Water::Count)> waterColors{0xeae6db,0x224e87,0x009ec7,0x087865,0x7850a1};
 constexpr std::array waterNames{"dry","seaLevel","river","lake","backwater"};
 constexpr std::array lakeNames{"none","cirque","dammed","rift","crater","basin","karst","salt"};

@@ -79,6 +79,7 @@ struct CoastConfig {
     float duneWeight          = 0.85f;
     float spitWeight          = 0.55f;
     float platformWeight      = 0.60f;
+    float tidalFlatWeight     = 0.80f;
     float cliffHeight         = 0.16f;
     float stackHeight         = 0.20f;
     int   stackSpacing        = 72;
@@ -93,6 +94,10 @@ struct OceanConfig {
     float volcanicIslandWeight = 1.0f;
     float atollWeight        = 0.8f;
     float trenchWeight       = 1.2f;
+    float ridgeWeight        = 1.5f;
+    float cayWeight          = 0.85f;
+    float skerryWeight       = 1.0f;
+    float tableIslandWeight  = 0.65f;
 };
 
 struct CaveConfig {

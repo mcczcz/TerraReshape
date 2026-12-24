@@ -18,6 +18,7 @@ struct ProvinceClimate {
     float wet;
     float inlandRelief;
     float maritime;
+    float warm{}; // 海水温度分带不受陆地湿度、雨影影响
 };
 
 // 不修改原始气候缓存：地质选区使用原值，湖型与植被各在消费时应用一次地形降水。

@@ -43,6 +43,32 @@ HabitatPatch sampleHabitat(int x, int z, uint64_t seed) {
 
 } // namespace
 
+bool isSeaColumn(ColumnInfo const& c) {
+    if (!c.water || c.waterY < kSeaLevel - 1 || c.waterY > kSeaLevel) return false;
+    auto const& m = c.probe.marine;
+    if (containsAny(c.biome, {"river", "lake", "mushroom"})) return false;
+    if (c.kind == Kind::Atoll || c.kind == Kind::AbyssalTrench || c.kind == Kind::VolcanicIsle
+        || c.kind == Kind::Fjord || c.kind == Kind::RockyShore || c.kind == Kind::SeaCliffs) return true;
+    if (m.tidal > 0.25f || m.sea > 0.35f) return true;
+    return containsAny(c.biome, {"ocean", "beach"}) && c.climate.maritime > 0.15f;
+}
+
+Seabed seabedAt(ColumnInfo const& c, int depth) {
+    auto const& m = c.probe.marine;
+    if (m.trench > 0.18f || c.kind == Kind::AbyssalTrench) return Seabed::Trench;
+    if (depth >= 15 && (m.ridge > 0.33f || m.volcanic > 0.29f)) return Seabed::Vent;
+    if (m.volcanic > 0.12f || c.kind == Kind::VolcanicIsle) return Seabed::Basalt;
+    if (depth > 33 + 6 * c.dither) return Seabed::Abyss;
+    if (m.tidal > 0.25f && depth < 8) return Seabed::Mudflat;
+    bool const rocky = m.skerries > 0.22f || m.surf > 0.27f || c.kind == Kind::Fjord || c.kind == Kind::RockyShore;
+    if (depth >= 4 && depth <= 27 && (c.climate.cold > 0.38f || rocky)
+        && c.dither > -0.12f && c.climate.warm < 0.4f) return Seabed::Kelp;
+    if (rocky || c.climate.cold > 0.52f) return Seabed::Rock;
+    if (depth <= 16 && (c.kind == Kind::Atoll || m.reef > 0.23f
+        || (c.climate.warm > 0.52f && c.dither > 0.06f))) return Seabed::Reef;
+    return Seabed::Sand;
+}
+
 TerrainColumns::TerrainColumns(::LevelChunk& chunk, uint64_t seed, OverworldNoises3d const* noises,
                std::shared_ptr<Config const> const& config)
 : mChunk(chunk),
@@ -88,7 +114,8 @@ std::shared_ptr<SurfaceSamples const> TerrainColumns::surfaceSamplesAt(
 
     // 锁外采样，映射到同一槽位的其他区块不必等待整张网格计算完成。
     auto samples = std::make_shared<SurfaceSamples>();
-    bool const probeLandforms = config->overworld.enabled && (config->landforms.enabled || config->coast.enabled);
+    bool const probeLandforms = config->overworld.enabled
+        && (config->landforms.enabled || config->coast.enabled || config->ocean.enabled);
     for (int i = 0; i < 5; ++i) {
         for (int j = 0; j < 5; ++j) {
             int const qx = chunkX * 4 + i, qz = chunkZ * 4 + j;
@@ -135,6 +162,7 @@ void TerrainColumns::sampleEnvironment(int x, int z, ColumnInfo& c) {
             c.patch.decline += w * patch.decline;
             c.climate.maritime += w * climate.maritime;
             c.climate.cold += w * climate.cold;
+            c.climate.warm += w * climate.warm;
             c.climate.hotDry += w * climate.hotDry;
             c.climate.wet += w * climate.wet;
             c.probe.rain += w * p.rain;
@@ -142,6 +170,7 @@ void TerrainColumns::sampleEnvironment(int x, int z, ColumnInfo& c) {
             c.probe.drownedForest += w * p.drownedForest;
             c.probe.duneCoast += w * p.duneCoast;
             c.probe.shorePlatform += w * p.shorePlatform;
+            c.probe.marine.add(p.marine, w);
             c.probe.deposits.add(p.deposits, w);
             for (size_t k = 0; k < kLandformCount; ++k) c.probe.weights[k] += w * p.weights[k];
             c.probe.nonVanilla += w * p.nonVanilla;

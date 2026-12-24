@@ -95,7 +95,8 @@ CoastShape evaluateShore(
         std::max(0.0f, cfg.stackWeight),
         std::max(0.0f, cfg.fjordWeight),
         0.0f, 0.0f, 0.0f, 0.0f,
-        std::max(0.0f, cfg.duneWeight), std::max(0.0f, cfg.spitWeight), std::max(0.0f, cfg.platformWeight)
+        std::max(0.0f, cfg.duneWeight), std::max(0.0f, cfg.spitWeight), std::max(0.0f, cfg.platformWeight),
+        std::max(0.0f, cfg.tidalFlatWeight)
     };
     float total = 0.0f;
     for (float w : pick) {
@@ -141,6 +142,7 @@ CoastShape evaluateShore(
         out.weights[static_cast<size_t>(style)] += w;
 
         switch (style) {
+        case CoastStyle::TidalFlat:
         case CoastStyle::Dunes:
         case CoastStyle::Spit:
         case CoastStyle::Platform: {
@@ -149,10 +151,20 @@ CoastShape evaluateShore(
             if (cover <= 0.0f) break;
             float const drift = noise::perlin2D(sx / 230.0, sz / 230.0, seed);
             float target;
-            if (style == CoastStyle::Platform) {
+            if (style == CoastStyle::TidalFlat) {
+                // 浅海侧张开潮沟，向陆侧分汊、收窄。保留海平面上下的泥滩与沙脊。
+                float const land = noise::smoothstep(-0.60f, -0.45f, c + drift * 0.022f);
+                float const fork = noise::perlin2D(sx / 64.0, sz / 64.0, seed ^ 0x735u);
+                float const throat = std::abs(drift + 0.32f * fork) - land * 0.21f;
+                float const channel = 1 - noise::smoothstep(0.012f, 0.11f - 0.05f * land, std::abs(throat));
+                target = kSeaLevelY - 3.5f + 6.0f * land + 1.8f * fork - (4 - 2 * land) * channel;
+                out.marine.tidal += cover;
+            } else if (style == CoastStyle::Platform) {
                 float const tread = noise::smoothstep(-0.524f, -0.510f, c + 0.014f * drift)
                                   + noise::smoothstep(-0.475f, -0.46f, c + 0.016f * drift);
-                target = kSeaLevelY - 2.5f + 3.8f * tread + 1.6f * drift;
+                float const joint = std::abs(noise::perlin2D(sx / 45.0, sz / 45.0, seed ^ 0x736u));
+                target = kSeaLevelY - 2.5f + 3.8f * tread + 1.6f * drift
+                       - 2.8f * (1 - noise::smoothstep(0.02f, 0.12f, joint));
                 out.platform += cover;
             } else if (style == CoastStyle::Spit) {
                 // 沙嘴一端接回陆岸，另一端向浅海弯出并留出潮汐水道。
@@ -167,7 +179,11 @@ CoastShape evaluateShore(
                 out.lagoon += cover * lagoon;
                 out.cove += cover;
             } else {
-                target = kSeaLevelY + 2.8f + 0.54f * (vanillaY - kSeaLevelY) + 2.8f * drift;
+                float const crest = c + 0.026f * drift + 0.013f * noise::perlin2D(sx / 60, sz / 60, seed);
+                float const berm = 1 - noise::smoothstep(0.004f, 0.022f, std::abs(crest + 0.50f));
+                float const swale = 1 - noise::smoothstep(0.006f, 0.025f, std::abs(crest + 0.467f));
+                target = kSeaLevelY + 2.8f + 0.54f * (vanillaY - kSeaLevelY) + 2.8f * drift
+                       + 2.2f * berm - 3.4f * swale;
                 out.dunes += cover;
             }
             out.footprints[static_cast<size_t>(style)] += cover;
@@ -249,6 +265,7 @@ CoastShape evaluateShore(
         }
     }
 
+    out.marine.surf = noise::clamp01(out.surfErosion + out.platform);
     out.offsetDelta = delta + stackDelta;
     out.rugged      = noise::clamp01(rugged);
     out.carveMix    = noise::clamp01(carveMix);
@@ -259,7 +276,9 @@ CoastShape evaluateShore(
 CoastShape evaluateOcean(double x, double z, uint64_t worldSeed, float vanillaY, OceanConfig const& cfg) noexcept {
     CoastWeights const pick{
         std::max(0.0f, cfg.plainWeight), 0.0f, 0.0f, 0.0f, std::max(0.0f, cfg.seamountWeight),
-        std::max(0.0f, cfg.volcanicIslandWeight), std::max(0.0f, cfg.atollWeight), std::max(0.0f, cfg.trenchWeight)
+        std::max(0.0f, cfg.volcanicIslandWeight), std::max(0.0f, cfg.atollWeight), std::max(0.0f, cfg.trenchWeight),
+        0, 0, 0, 0, std::max(0.0f, cfg.ridgeWeight), std::max(0.0f, cfg.cayWeight),
+        std::max(0.0f, cfg.skerryWeight), std::max(0.0f, cfg.tableIslandWeight)
     };
     float total = 0.0f;
     for (float w : pick) total += w;
@@ -271,6 +290,11 @@ CoastShape evaluateOcean(double x, double z, uint64_t worldSeed, float vanillaY,
     double const size = std::max(256, cfg.regionSize);
     uint64_t const seed = noise::deriveSeed(worldSeed, 0x0CEA01u);
     SoftVoronoi const ocean = sampleSoftVoronoi(x, z, seed, size, size * 0.22);
+    // 先铺连续深海盆地，再从同一海床算岛体和海沟，避免把盆地沉降重复扣在岛顶上。
+    float const swell = noise::fbm2D(x / 340, z / 340, seed ^ 0x741u, 3);
+    float const bed = std::min(vanillaY, 17 + 17 * swell);
+    out.marine.sea = 1;
+    out.offsetDelta = (bed - vanillaY) / kBlocksPerOffset;
     for (size_t i = 0; i < ocean.count; ++i) {
         SoftCell const& cell = ocean.cells[i];
         CoastStyle const style = pickStyle(unit(cell.hash, 1u), pick, total);
@@ -279,6 +303,49 @@ CoastShape evaluateOcean(double x, double z, uint64_t worldSeed, float vanillaY,
         double const dx = (ocean.x - cell.px) / size, dz = (ocean.z - cell.pz) / size;
         float delta = 0.0f;
         switch (style) {
+        case CoastStyle::Cay:
+        case CoastStyle::Skerries:
+        case CoastStyle::TableIsland: {
+            double const angle = 3.14159265 * unit(cell.hash, 6);
+            double const u = dx * std::cos(angle) + dz * std::sin(angle);
+            double const v = dz * std::cos(angle) - dx * std::sin(angle);
+            float cover = 0;
+            if (style == CoastStyle::Cay) {
+                // 一侧向外弯曲，背侧的浅滩宽于外海侧。只有沙脊的不同段露出水面。
+                float const t = float(u) / (0.25f + 0.14f * unit(cell.hash, 2));
+                float const drift = noise::perlin2D(u * 12, v * 9, cell.hash);
+                float const across = float(v) + 0.12f * t * t + 0.026f * drift;
+                float const r = std::hypot(t, across / (across > 0 ? 0.082f : 0.14f));
+                cover = 1 - noise::smoothstep(0.56f, 1.13f, r);
+                float const crest = 1 - noise::smoothstep(0.012f, 0.06f, std::abs(across));
+                delta = cover * (59 + 8 * crest + 4 * drift - bed);
+                out.marine.cay += cell.weight * cover;
+            } else if (style == CoastStyle::Skerries) {
+                // 同一走向的岩脊成组出露，中间保留窄水道。
+                for (int j = 0; j < 9; ++j) {
+                    auto const h = noise::rehash(cell.hash, 0x730u + j);
+                    float const along = float(u) - 0.43f * (unit(h, 1) - 0.5f);
+                    float const across = float(v) - (j - 4) * 0.061f - 0.022f * noise::perlin2D(u * 9, j, h);
+                    float const r = std::hypot(along / (0.075f + 0.13f * unit(h, 2)),
+                                               across / (0.025f + 0.03f * unit(h, 3)));
+                    float const rock = 1 - noise::smoothstep(0.08f, 1.0f, r);
+                    cover = std::max(cover, rock);
+                    delta = std::max(delta, rock * (66 + 25 * unit(h, 4) - bed));
+                }
+                out.marine.skerries += cell.weight * cover;
+            } else {
+                float const r = outlineDistance(dx, dz, 0.30, 0.205, cell.hash, 0.60f);
+                float const bench = 1 - noise::smoothstep(0.73f, 1, r);
+                float const crown = 1 - noise::smoothstep(0.48f, 0.64f, r);
+                float const ravine = std::abs(float(v) + 0.046f * noise::perlin2D(7 * u, 0, cell.hash));
+                float const cut = 1 - noise::smoothstep(0.005f, 0.038f, ravine);
+                cover = bench;
+                delta = bench * (66 - bed) + crown * (31 + 24 * unit(cell.hash, 3) + 11 * swell) * (1 - 0.88f * cut);
+                out.marine.table += cell.weight * cover;
+            }
+            out.footprints[static_cast<size_t>(style)] += cell.weight * cover;
+            break;
+        }
         case CoastStyle::Seamount:
         case CoastStyle::VolcanicIsland: {
             bool const island = style == CoastStyle::VolcanicIsland;
@@ -295,7 +362,7 @@ CoastShape evaluateOcean(double x, double z, uint64_t worldSeed, float vanillaY,
                     float const r = outlineDistance(u - (j - 2) * 0.22, v - bend, axis, axis * 0.78, coneKey, 0.23f);
                     if (r >= 1) continue;
                     float const summit = 92 + 43 * unit(coneKey, 3);
-                    float const cone = (1 - r) * (summit - vanillaY) - 21 * (1 - noise::smoothstep(0, 0.13f, r));
+                    float const cone = (1 - r) * (summit - bed) - 21 * (1 - noise::smoothstep(0, 0.13f, r));
                     delta = std::max(delta, cone);
                     cover = std::max(cover, 1 - r);
                 }
@@ -311,7 +378,7 @@ CoastShape evaluateOcean(double x, double z, uint64_t worldSeed, float vanillaY,
             float const summit = island ? noise::lerp(85.0f, 112.0f, unit(cell.hash, 3u))
                                         : noise::lerp(40.0f, 56.0f, unit(cell.hash, 3u));
             out.footprints[static_cast<size_t>(style)] += cell.weight * cone;
-            delta = cone * std::max(0.0f, summit - vanillaY);
+            delta = cone * std::max(0.0f, summit - bed);
             break;
         }
         case CoastStyle::Atoll: {
@@ -333,18 +400,30 @@ CoastShape evaluateOcean(double x, double z, uint64_t worldSeed, float vanillaY,
             float const rimY = kSeaLevelY + 1.0f + 3.0f * shoal;
             float const lagoon = 1.0f - noise::smoothstep(0.86f, 1.12f, d);
             float const lagoonBed = kSeaLevelY - 6.0f + 2.0f * shoal;
-            delta = (1.0f - pass) * std::max(lagoon * std::max(0.0f, lagoonBed - vanillaY),
-                                              ring * std::max(0.0f, rimY - vanillaY));
+            delta = (1.0f - pass) * std::max(lagoon * std::max(0.0f, lagoonBed - bed),
+                                              ring * std::max(0.0f, rimY - bed));
+            out.marine.reef += cell.weight * ring * (1 - pass);
             break;
         }
+        case CoastStyle::Ridge:
         case CoastStyle::Trench: {
             double const angle = 3.14159265 * unit(cell.hash, 2u);
             double const u = dx * std::cos(angle) + dz * std::sin(angle);
             double const v = dz * std::cos(angle) - dx * std::sin(angle);
             float const bend = 0.055f * noise::perlin2D(v * 5.0, 0.0, noise::deriveSeed(seed, cell.hash));
-            float const cut = 1.0f - noise::smootherstep(0.018f, 0.115f, static_cast<float>(std::abs(u + bend)));
+            float const distance = static_cast<float>(std::abs(u + bend));
+            if (style == CoastStyle::Ridge) {
+                float const flank = 1 - noise::smoothstep(0.025f, 0.25f, distance);
+                float const rift = 1 - noise::smoothstep(0.006f, 0.037f, distance);
+                float const fault = noise::perlin2D(u * 11, v * 28, cell.hash);
+                delta = flank * (49 + 12 * fault - bed) - 16 * rift;
+                out.marine.ridge += cell.weight * rift;
+                out.footprints[static_cast<size_t>(style)] += cell.weight * flank;
+                break;
+            }
+            float const cut = 1.0f - noise::smootherstep(0.018f, 0.115f, distance);
             out.footprints[static_cast<size_t>(style)] += cell.weight * cut;
-            delta = cut * std::min(0.0f, -40.0f - vanillaY);
+            delta = cut * std::min(0.0f, -40.0f - bed);
             break;
         }
         default:
@@ -352,6 +431,8 @@ CoastShape evaluateOcean(double x, double z, uint64_t worldSeed, float vanillaY,
         }
         out.offsetDelta += cell.weight * delta / kBlocksPerOffset;
     }
+    out.marine.trench = out.footprints[static_cast<size_t>(CoastStyle::Trench)];
+    out.marine.volcanic = out.footprints[static_cast<size_t>(CoastStyle::VolcanicIsland)];
     return out;
 }
 
@@ -361,12 +442,36 @@ CoastShape evaluateCoast(
     int x, int z, uint64_t seed, float vanillaOffset, CoastConfig const& cfg, OceanConfig const& ocean, float scale,
     OverworldNoises3d const* noises, float riverKeep
 ) noexcept {
-    float const mix = ocean.enabled ? 1.0f - noise::smootherstep(-0.82f, -0.68f, vanillaOffset) : 0.0f;
-    if (mix <= 0.0f) return evaluateShore(x, z, seed, vanillaOffset, cfg, scale, noises, riverKeep);
-    CoastShape const deep = evaluateOcean(x / static_cast<double>(scale), z / static_cast<double>(scale), seed,
-                                          (1.0f + vanillaOffset) * kBlocksPerOffset, ocean);
-    if (mix >= 1.0f) return deep;
+    // 原版大陆度样条的常见深、浅海平台分别在 -0.72595 和 -0.62375。
+    float const mix = ocean.enabled ? 1 - noise::smootherstep(-0.72f, -0.63f, vanillaOffset) : 0;
+    double const sx = x / double(scale), sz = z / double(scale);
+    float const vanillaY = (1 + vanillaOffset) * kBlocksPerOffset;
+    if (mix >= 1) return evaluateOcean(sx, sz, seed, vanillaY, ocean);
     CoastShape shore = evaluateShore(x, z, seed, vanillaOffset, cfg, scale, noises, riverKeep);
+    if (!ocean.enabled) return shore;
+    if (vanillaOffset < -0.51f && noises) {
+        auto const climate = sampleProvinceClimate(*noises, seed, x, z);
+        float const shelf = climate.maritime * (1 - riverKeep) * (1 - noise::smoothstep(-0.59f, -0.51f, vanillaOffset));
+        if (shelf > 0) {
+            // 暖水礁坪向上生长，冷水岩架切出槽谷。沿岸已有的岛礁、沙嘴和海崖保留原剖面。
+            float const bank = noise::fbm2D(sx / 155, sz / 155, seed ^ 0x0CEA02u, 3);
+            float const field = noise::perlin2D(sx / 53, sz / 53, seed ^ 0x0CEA03u);
+            float const reef = climate.warm * noise::smoothstep(-0.12f, 0.24f, bank + 0.45f * field);
+            float const rock = climate.cold * (8 * field - 5 * (1 - noise::smoothstep(0.01f, 0.11f, std::abs(bank))));
+            float const open = 1 - noise::smoothstep(0.005f, 0.055f, std::abs(shore.offsetDelta));
+            float const floor = noise::lerp(std::min(57.0f, vanillaY + 7 * bank + rock),
+                                             57 + 3 * field, reef);
+            shore.offsetDelta += open * shelf * (floor - vanillaY) / kBlocksPerOffset;
+            shore.marine.sea = shelf;
+            shore.marine.reef = shelf * reef * open;
+        }
+    }
+    if (mix <= 0) return shore;
+    CoastShape const deep = evaluateOcean(sx, sz, seed, vanillaY, ocean);
+    MarineProfile profile{};
+    profile.add(shore.marine, 1 - mix);
+    profile.add(deep.marine, mix);
+    shore.marine = profile;
     for (size_t i = 0; i < shore.weights.size(); ++i) {
         shore.footprints[i] = noise::lerp(shore.footprints[i], deep.footprints[i], mix);
         shore.weights[i] = noise::lerp(shore.weights[i], deep.weights[i], mix);
@@ -405,6 +510,16 @@ std::string_view coastStyleName(CoastStyle style) noexcept {
         return "spit";
     case CoastStyle::Platform:
         return "shore_platform";
+    case CoastStyle::TidalFlat:
+        return "tidal_flat";
+    case CoastStyle::Ridge:
+        return "ocean_ridge";
+    case CoastStyle::Cay:
+        return "cay";
+    case CoastStyle::Skerries:
+        return "skerries";
+    case CoastStyle::TableIsland:
+        return "table_island";
     case CoastStyle::Count:
         break;
     }

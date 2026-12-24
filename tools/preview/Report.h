@@ -43,7 +43,7 @@ footer{margin:18px 0;border-top:1px solid #c9d4c9;padding:12px 0}
 <script>
 const $=id=>document.getElementById(id), fmt=x=>Number(x.toFixed(2)).toString(), pct=x=>fmt(x)+'%';
 const names={landforms:['原版主导','丘陵','高原','高山','喀斯特','盆地','单面山','褶皱山','火山','孤丘','裂谷'],
-coast:['无特殊分区','海崖','海蚀柱','峡湾','海山','火山岛','环礁','海沟','沙丘','沙嘴','海蚀平台'],
+coast:['无特殊分区','海崖','海蚀柱','峡湾','海山','火山岛','环礁','海沟','沙丘','沙嘴','海蚀平台','潮滩','裂谷洋脊','弧形沙岛','岩礁群岛','台地岛'],
 water:['干地','海平面填水','高位河道','湖泊及出入口','回水'],slopeBins:['< 0.1','0.1 – 0.3','0.3 – 0.6','0.6 – 1','1 – 2','≥ 2']};
 const terrainKey=['153d6e 深水','61c0c6 浅水','699a66 低地','b0bd77 丘陵','ae8a69 高地','f9f7f0 山顶'];
 const sectionKey=['725a46 实体','f1f4ed 空气','259dbd 水','e7502b 原版地表','31925c 重塑地表'];

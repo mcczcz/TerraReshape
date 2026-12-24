@@ -64,6 +64,7 @@ private:
     void placePlant(int x, int y, int z, ::Block const* plant);
     void placeCliffVines(int x, int z);
     void placeDrownedSnag(int x, int z);
+    void placeMarinePlants(int x, int z, ColumnInfo const& c);
     void placeWaterPlants(int x, int z, ColumnInfo const& c);
     void placeVegetation(int x, int z);
 

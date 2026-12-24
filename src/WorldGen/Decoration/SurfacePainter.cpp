@@ -133,6 +133,116 @@ private:
         }
     }
 
+    void paintSeabed(int x, int z, float slope, float patch) {
+        auto const& c = col(x, z);
+        auto const& p = mPal;
+        int const y = c.y, depth = c.waterY - y;
+        auto const habitat = seabedAt(c, depth);
+        float const grain = noiseAt(x, z, 6.5, 0xD3C0u);
+        auto const* cap = p.gravel;
+        auto const* stem = p.stone;
+        int rise = 0;
+        switch (habitat) {
+        case Seabed::Mudflat:
+            cap = slope > 0.9f ? p.gravel : patch + grain * 0.3f > 0 ? p.mud : p.clay;
+            break;
+        case Seabed::Sand: {
+            // 缓坡沙波与水流方向一致，凹槽中的细粒沉积保留为黏土。
+            float const ripple = std::sin((mMinX + x) * 0.49 + (mMinZ + z) * 0.24 + 5 * c.dither);
+            cap = slope > 1.25f ? p.stone : slope > 0.65f ? p.gravel
+                : patch < -0.19f && ripple < -0.3f ? p.clay : p.duneSand;
+            stem = cap;
+            if (depth >= 3 && depth < 17 && slope < 0.45f && ripple + grain > 0.91f) rise = 1;
+            break;
+        }
+        case Seabed::Rock: case Seabed::Kelp:
+            cap = slope < 0.55f && patch < 0.03f ? p.gravel : grain > 0.10f ? p.andesite : p.stone;
+            if (grain > 0.28f && patch > 0 && slope < 1.2f) rise = 1 + int(4 * (grain - 0.28f));
+            stem = p.andesite;
+            break;
+        case Seabed::Reef: {
+            // 连续的石灰质礁座上长出颜色成片的珊瑚团，簇间保留沙沟。
+            auto const cells = noise::worley2D((mMinX + x) / 9.0, (mMinZ + z) / 9.0, mSeed ^ 0xD3C1u);
+            float const colony = 0.37f - cells.f1 + 0.34f * patch + 0.18f * grain;
+            cap = colony < -0.12f ? p.duneSand : p.calcite;
+            if (depth >= 2 && colony > 0 && slope < 1.4f && !p.corals.empty()) {
+                auto const hue = noiseAt(x, z, 13, 0xD3C2u) + 0.18f * grain;
+                cap = pickFrom(p.corals, static_cast<uint32_t>((hue + 2) * 6));
+                stem = p.calcite;
+                rise = 1 + int(colony * 8);
+            }
+            break;
+        }
+        case Seabed::Basalt: case Seabed::Vent: {
+            cap = patch > 0 ? p.basalt : p.blackstone;
+            if (habitat == Seabed::Vent && patch > 0.06f) {
+                auto const cells = noise::worley2D((mMinX + x) / 15.0, (mMinZ + z) / 15.0, mSeed ^ 0xD3C3u);
+                float const chimney = 1 - noise::smoothstep(0.02f, 0.21f, cells.f1 + 0.09f * grain);
+                rise = int(8 * chimney);
+                stem = p.basalt;
+                if (chimney > 0.86f || (chimney > 0 && grain < -0.27f)) cap = p.magma;
+            }
+            break;
+        }
+        case Seabed::Abyss: case Seabed::Trench:
+            cap = slope > 0.9f || (habitat == Seabed::Trench && patch > 0.08f) ? p.deepslate
+                : patch + 0.32f * grain < 0.04f ? p.clay : p.gravel;
+            break;
+        default: return;
+        }
+        // 珊瑚和烟囱只替换连续的静水，顶端留一格水；重力方块留在原海床或有支撑的沙脊上。
+        rise = std::min(rise, depth - 1);
+        if (rise > 0 && stem && cap) {
+            paint(x, y, z, 2, stem, {&p.ground});
+            for (int dy = 1; dy <= rise && &blockAt(x, y + dy, z) == p.water; ++dy)
+                set(x, y + dy, z, dy == rise || (habitat == Seabed::Reef && dy == rise - 1) ? *cap : *stem);
+        } else {
+            paint(x, y, z, 2, cap, {&p.ground});
+        }
+    }
+
+    bool paintCoast(int x, int z, float slope, float patch) {
+        auto const& c = col(x, z);
+        auto const& m = c.probe.marine;
+        auto const& p = mPal;
+        int const y = c.y;
+        if (c.liquid || p.frozen.contains(blockAt(x, y, z))) return false;
+        auto const* cap = p.stone;
+        if (m.table > 0.40f && y >= kSeaLevel) {
+            if (slope < 0.85f && y > 70) {
+                paint(x, y - 1, z, 3, p.dirt, {&p.ground});
+                cap = p.grassBlock;
+            } else {
+                cap = y < 67 && slope < 0.75f ? p.gravel : (y + int(patch * 8)) % 9 < 3 ? p.calcite : p.sandstone;
+                paint(x, y, z, std::max(2, y - lowestNeighbor(x, z)), cap, {&p.ground});
+                return true;
+            }
+        } else if (m.cay > 0.35f && y >= kSeaLevel) {
+            paint(x, y - 2, z, 3, p.sandstone, {&p.ground});
+            cap = p.duneSand;
+        } else if (m.skerries > 0.38f && y >= kSeaLevel) {
+            cap = slope < 0.65f && y > 68 && patch < -0.13f ? p.moss : patch > 0 ? p.andesite : p.stone;
+        } else if (y < kSeaLevel - 1 || y > kSeaLevel + 6) {
+            return false;
+        } else if (m.tidal > 0.30f) {
+            float const vein = noiseAt(x, z, 11, 0xD3C4u);
+            cap = y >= 65 && patch > 0.04f ? p.grassBlock : vein > 0.16f ? p.duneSand : patch > 0 ? p.mud : p.clay;
+        } else if (m.surf > 0.32f || c.kind == Kind::RockyShore) {
+            cap = slope < 0.55f && patch > 0.12f ? p.gravel : patch < -0.17f ? p.cobble : p.andesite;
+        } else if ((c.probe.cove > 0.35f || c.probe.duneCoast > 0.3f) && slope < 1.1f && y <= 66) {
+            cap = y <= 64 && patch + 0.45f * c.dither > 0.14f ? p.gravel : p.duneSand;
+        } else return false;
+        bool const pool = (m.tidal > 0.3f || m.surf > 0.32f || m.skerries > 0.38f)
+                       && y <= 65 && slope < 0.55f && lowestNeighbor(x, z) >= y
+                       && noiseAt(x, z, 9, 0xD3C5u) < -0.23f;
+        if (pool && p.water && y > mVolume.bottom && p.ground.contains(blockAt(x, y - 1, z))) {
+            set(x, y, z, *p.water);
+        } else {
+            paint(x, y, z, cap == p.grassBlock ? 1 : 2, cap, {&p.ground});
+        }
+        return true;
+    }
+
     bool paintBiomeSurface(int x, int z, float slope, float patch) {
         auto const& c = col(x, z);
         auto const y = c.y;
@@ -549,6 +659,13 @@ private:
         float const patch = noiseAt(x, z, 22.0, 0xD304u);
         decorateCavernFloor(x, z, y);
         decorateCaveScenery(x, z, y);
+        if (mConfig.overworld.enabled) {
+            if (mConfig.ocean.enabled && isSeaColumn(c)) {
+                paintSeabed(x, z, slope, patch);
+                return;
+            }
+            if ((mConfig.coast.enabled || mConfig.ocean.enabled) && paintCoast(x, z, slope, patch)) return;
+        }
         if (paintBiomeSurface(x, z, slope, patch)) return;
         if (c.liquid) {
             if (c.water && (c.canopy > kSeaLevel || c.biome.find("river") != c.biome.npos)) {

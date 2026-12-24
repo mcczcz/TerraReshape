@@ -31,11 +31,18 @@ void ChunkDecorator::run(std::optional<BreachSite> const& breach) {
     placeDunes();
     placeBankBoulder();
     placeGroveTree();
-    if (mConfig.decoration.lowlandGrassChance > 0) {
+    bool const grasses = mConfig.decoration.lowlandGrassChance > 0;
+    bool const ocean = mConfig.overworld.enabled && mConfig.ocean.enabled;
+    if (grasses || ocean) {
         for (int x = 0; x < 16; ++x) {
             for (int z = 0; z < 16; ++z) {
-                placeCliffVines(x, z);
-                placeVegetation(x, z);
+                auto const& c = col(x, z);
+                if (ocean && isSeaColumn(c)) {
+                    if (!nearBlockedColumn(x, z)) placeMarinePlants(x, z, c);
+                } else if (grasses) {
+                    placeCliffVines(x, z);
+                    placeVegetation(x, z);
+                }
             }
         }
     }

@@ -184,6 +184,13 @@ Kind classifySurface(Column const& c, Config const& cfg, World const& world) {
         case CoastStyle::Cliffs: if (altitude > 64) return Kind::SeaCliffs; break;
         case CoastStyle::Fjord: if (t.fjord > 0.4f) return Kind::Fjord; break;
         case CoastStyle::Atoll: return Kind::Atoll;
+        case CoastStyle::TidalFlat: if (altitude >= 58) return Kind::SaltMarsh; break;
+        case CoastStyle::Cay: if (altitude >= 62) return Kind::DuneCoast; break;
+        case CoastStyle::Skerries: if (altitude >= 58) return Kind::RockyShore; break;
+        case CoastStyle::TableIsland:
+            if (altitude >= 70) return gentle ? Kind::Hills : Kind::SeaCliffs;
+            if (altitude >= 60) return Kind::RockyShore;
+            break;
         case CoastStyle::Dunes: return Kind::DuneCoast;
         case CoastStyle::Platform: return Kind::RockyShore;
         case CoastStyle::Stacks: if (altitude >= 55) return Kind::RockyShore; break;

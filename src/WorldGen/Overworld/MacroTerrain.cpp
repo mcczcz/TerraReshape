@@ -540,8 +540,9 @@ LandformSurfaceProbe probeLandformSurface(
     LandformSurfaceProbe probe{};
     float const hScale = std::max(0.25f, config.overworld.continentScale);
     float cliffWeight = 0;
-    if (config.enabled && config.overworld.enabled && config.coast.enabled
-        && vanillaOffset > -0.65f && vanillaOffset < -0.22f) {
+    if (config.enabled && config.overworld.enabled
+        && ((config.coast.enabled && vanillaOffset > -0.82f && vanillaOffset < -0.22f)
+            || (config.ocean.enabled && vanillaOffset < -0.51f))) {
         float const riverKeep = noises && config.rivers.enabled
             ? riverValleyMask(*noises, worldBlockX, worldBlockZ, vanillaOffset, worldSeed) : 0.0f;
         auto const shore = evaluateCoast(worldBlockX, worldBlockZ, worldSeed, vanillaOffset, config.coast, config.ocean,
@@ -550,6 +551,7 @@ LandformSurfaceProbe probeLandformSurface(
         probe.cove = shore.cove;
         probe.duneCoast = shore.dunes;
         probe.shorePlatform = shore.platform;
+        probe.marine = shore.marine;
     }
     if (config.overworld.volumetricTerrain && cliffWeight > 0)
         probe.fracturedRock = cliffWeight * fractureZone(worldBlockX, worldBlockZ, worldSeed, {}, cliffWeight);

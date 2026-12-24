@@ -288,7 +288,7 @@ ProvinceClimate sampleProvinceClimate(OverworldNoises3d const& input, uint64_t, 
     float const t = quantize(v.temperature), h = quantize(v.humidity), c = quantize(v.continentalness), e = quantize(v.erosion);
     return {smoothstep(0.05f,0.55f,t) * (1 - smoothstep(-0.45f,0.05f,h)), 1 - smoothstep(-0.55f,0.05f,t),
             smoothstep(0,0.45f,h), smoothstep(-0.11f,0.3f,c) * (1 - smoothstep(-0.5f,0.2f,e)),
-            1 - smoothstep(-0.2f,-0.08f,c)};
+            1 - smoothstep(-0.2f,-0.08f,c), smoothstep(0.08f,0.42f,t)};
 }
 
 PlainBiome nativePlainAt(OverworldNoises3d const& input, int x, int z, uint64_t seed) noexcept {

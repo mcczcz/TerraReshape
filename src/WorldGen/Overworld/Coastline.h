@@ -11,13 +11,33 @@ struct OverworldNoises3d;
 namespace terra_reshape::worldgen {
 
 enum class CoastStyle : uint8_t { Vanilla, Cliffs, Stacks, Fjord, Seamount, VolcanicIsland, Atoll, Trench,
-                                  Dunes, Spit, Platform, Count };
+                                  Dunes, Spit, Platform, TidalFlat, Ridge, Cay, Skerries, TableIsland, Count };
 
 inline constexpr size_t kCoastStyleCount = static_cast<size_t>(CoastStyle::Count);
 
 using CoastWeights = std::array<float, kCoastStyleCount>;
 
+// 宏观地貌与逐方块绘制共用的实际覆盖度，按四格网点插值。
+struct MarineProfile {
+    float sea{}, reef{}, ridge{}, trench{}, volcanic{};
+    float cay{}, skerries{}, table{}, tidal{}, surf{};
+
+    void add(MarineProfile const& p, float w) noexcept {
+        sea += w * p.sea;
+        reef += w * p.reef;
+        ridge += w * p.ridge;
+        trench += w * p.trench;
+        volcanic += w * p.volcanic;
+        cay += w * p.cay;
+        skerries += w * p.skerries;
+        table += w * p.table;
+        tidal += w * p.tidal;
+        surf += w * p.surf;
+    }
+};
+
 struct CoastShape {
+    MarineProfile marine{};
     float        cove = 0.0f;
     CoastWeights footprints{}; // 每种风格实际塑形的位置，区别于整片分区的权重。
     float lagoon{};

@@ -80,6 +80,7 @@ struct MacroTerrainEval {
 // 地表装饰与地形塑形使用相同的海陆遮罩与地貌权重。
 struct LandformSurfaceProbe {
     SurfaceDeposits deposits{};
+    MarineProfile marine{};
     float duneCoast{}, shorePlatform{};
     float rain{}, pass{}, drownedForest{};
     float    fracturedRock = 0.0f;

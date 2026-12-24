@@ -109,7 +109,8 @@ std::vector<::Block const*> flowerBedStates(std::string_view name) {
     p.lily = findBlock("minecraft:waterlily");
     p.lichen = ::Block::tryGetFromRegistry(::HashedString{"minecraft:glow_lichen"},
         {{"multi_face_direction_bits", 1}}).as_ptr();
-    p.corals = findBlocks({"minecraft:tube_coral_block", "minecraft:brain_coral_block", "minecraft:fire_coral_block"});
+    p.corals = findBlocks({"minecraft:tube_coral_block", "minecraft:brain_coral_block", "minecraft:fire_coral_block",
+                           "minecraft:bubble_coral_block", "minecraft:horn_coral_block"});
     p.fireflyBush = findBlock("minecraft:firefly_bush");
     // 从岩壁朝藤蔓看，附着面分别朝东、西、南、北。
     constexpr int supportBits[] = {8, 2, 1, 4};

@@ -65,6 +65,61 @@ void ChunkDecorator::placeDrownedSnag(int x, int z) {
     for (int y = bed + 1; y <= tip; ++y) set(x, y, z, *mPal.oak.log);
 }
 
+void ChunkDecorator::placeMarinePlants(int x, int z, ColumnInfo const& c) {
+    auto const roll = hashAt(x, c.waterY, z, 0xD3C6u);
+    auto const& m = c.probe.marine;
+    bool const trench = m.trench > 0.18f || c.kind == Kind::AbyssalTrench;
+    float const patch = noiseAt(x, z, 19, 0xD3C7u) + 0.45f * c.dither;
+    float const cover = noise::smoothstep(-0.14f, 0.25f, patch);
+    // 先稀疏选点，仅海沟的发光地衣需要向深水搜索。
+    if (!mPal.water || roll % 100 >= (trench ? 3 + 15 * cover : 4 + 38 * cover)) return;
+    int const bottom = std::max(mMinY, c.waterY - (trench ? 116 : 28));
+    int y = c.waterY;
+    while (y > bottom && &blockAt(x, y, z) == mPal.water) --y;
+    int const depth = c.waterY - y;
+    if (depth < 2) return;
+    auto const* bed = &blockAt(x, y, z);
+    bool const coral = std::ranges::find(mPal.corals, bed) != mPal.corals.end();
+    if ((!coral && !mPal.ground.contains(*bed)) || bed == mPal.magma) return;
+    auto const species = noise::rehash(roll, 2);
+    auto const* plant = mPal.seagrass;
+    int height = 1;
+    switch (seabedAt(c, depth)) {
+    case Seabed::Trench:
+        if (bed != mPal.deepslate) return;
+        plant = mPal.lichen;
+        break;
+    case Seabed::Reef:
+        if (coral) plant = mPal.pickle;
+        else if (species % 3 != 0) return;
+        break;
+    case Seabed::Kelp:
+        if (species % 5 != 0) {
+            plant = mPal.kelp;
+            height = std::min(depth - 1, 3 + int(9 * cover) + int(noise::rehash(roll, 3) % 8));
+        }
+        break;
+    case Seabed::Sand:
+        if (depth > 20 || (depth > 14 && species % 3 != 0)) return;
+        break;
+    case Seabed::Rock: case Seabed::Mudflat:
+        if (depth > 11 || species % 4 != 0) return;
+        break;
+    default: return;
+    }
+    if (!plant) return;
+    // 逐节检查承托和原版生存条件，主层放植物，附加层保水。
+    for (int dy = 1; dy <= height; ++dy) {
+        auto const at = pos(x, y + dy, z);
+        if (&mRegion.getBlock(at) != mPal.water || !plant->canSurvive(mRegion, at)) break;
+        if (!mRegion.setBlockAndRetainCompatibleBlockActor(at, *plant, 3)) break;
+        if (!mRegion.setExtraBlockSimple(at, *mPal.water) && &mRegion.getLiquidBlock(at) != mPal.water) {
+            set(x, y + dy, z, *mPal.water);
+            break;
+        }
+    }
+}
+
 void ChunkDecorator::placeWaterPlants(int x, int z, ColumnInfo const& c) {
     if (!c.water || nearBlockedColumn(x, z)) return;
     auto const roll = hashAt(x, c.waterY, z, 0xD39Au);

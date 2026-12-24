@@ -46,6 +46,12 @@ struct ColumnInfo {
     LandformSurfaceProbe probe{};
 };
 
+enum class Seabed { Mudflat, Sand, Rock, Reef, Kelp, Basalt, Vent, Abyss, Trench };
+
+// 两次装饰取到的列顶不同，水深始终从实测水面算起。
+[[nodiscard]] bool isSeaColumn(ColumnInfo const& c);
+[[nodiscard]] Seabed seabedAt(ColumnInfo const& c, int depth);
+
 struct StrataColumn {
     std::array<Block const*, 12> rock{};
     std::array<uint16_t, 12> top{};
