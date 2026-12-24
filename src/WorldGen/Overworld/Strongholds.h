@@ -2,7 +2,7 @@
 
 namespace terra_reshape::worldgen {
 
-void registerStrongholdHook();
+bool registerStrongholdHook();
 void unregisterStrongholdHook();
 
 } // namespace terra_reshape::worldgen

@@ -34,13 +34,25 @@
         "jaggednessBoost": 0.06,
         // 崎岖地貌（高山、峰林）的 factor 倍率。小于 1 让 3D 噪声更明显、山体更陡峭破碎；台地、盆地会自动略微提高 factor。
         "mountainFactor": 0.85,
-        // 峡谷网切深（offset 单位），台地分区内加深。正值同时启用按地势汇流的河网。
+        // 峡谷强度（0–0.5）。0 关闭峡谷，0.12 达到基准谷底，之后每增加 0.01 再下切约 1.28 格。
         "canyonDepth": 0.12,
+        // 基准谷底高度（-54–120），局部上下浮动约 5 格。
+        "canyonFloorY": 45,
         // 高山主脊目标 Y（160–315）。超过原生网格的部分从山体接续，设为 255 或更低可关闭接续。
         "peakHeight": 314,
         // 海岸保护带（原版 offset 范围）：低于 Min 不改动，高于 Max 完全生效。
         "oceanProtectionMin": -0.5,
         "oceanProtectionMax": -0.44
+    },
+
+    // 河网与峡谷独立。切换预设保留河网设置，湖泊仍由 decoration.tarnChance 控制。
+    "rivers": {
+        "enabled": true,
+        // 相对于当前河网格距的河宽倍率和河床深度倍率（0.25–2）。
+        "widthScale": 1.0,
+        "depthScale": 1.0,
+        // 河网密度（0.5–2），格距为 640 × continentScale ÷ density。
+        "density": 1.0
     },
 
     // 地貌分区：造山带决定主峰、前陆与山麓，带外分区提供平原和局部地貌。
@@ -50,6 +62,9 @@
         // 分区平均尺寸与边界过渡带宽度（方块），都会乘以 continentScale。
         "provinceSize": 2600,
         "blendWidth": 360,
+        // 在 continentScale 基础上分别缩放造山带横向宽度（含带间距）和纵向长度（0.25–4）。
+        "beltWidthScale": 1.0,
+        "beltLengthScale": 1.0,
         // 各地貌的相对权重，设为 0 即不参与主地貌分配；全部为 0 等同原版。
         // vanilla 增加原版分区。平原、向日葵平原和雪原的低地腹地平缓过渡到周边地貌。
         "vanillaWeight": 4.0,

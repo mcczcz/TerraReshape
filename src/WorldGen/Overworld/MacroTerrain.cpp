@@ -367,7 +367,10 @@ MacroTerrainEval macro::terrainBeforeRivers(
         y = noise::lerp(y, peakY, out.gates.summit);
         // 峡谷网按区域出现，台地分区内加深成峡谷地。
         float const canyonLine  = 1.0f - noise::smootherstep(0.02f, 0.12f, canyonField);
-        float const canyonFloorY = 45.0f + 5.0f * noise::perlin2D(wx / 710, wz / 710, noise::deriveSeed(worldSeed, 0xA11CE09));
+        // 基准强度以上继续降低目标谷底，避免混合权重超过 1 后反向外推。
+        float const extraCut = kBlocksPerOffset * std::max(0.0f, cfg.canyonDepth - 0.12f);
+        float const canyonFloorY = std::max(-54.0f, cfg.canyonFloorY - extraCut
+            + 5.0f * noise::perlin2D(wx / 710, wz / 710, noise::deriveSeed(worldSeed, 0xA11CE09)));
         float const canyonMix = canyonLine * canyonZone * reliefGate * nonVanilla
                               * (1.0f + plateauWeight + weights[static_cast<size_t>(Landform::Cuesta)]);
         float const incision = inlandMask * noise::clamp01(std::max(sample.beltGorge, canyonMix + 2.0f * subCanyon))
@@ -465,7 +468,7 @@ MacroTerrainEval macro::terrainBeforeRivers(
         out.canyonCut      = canyonCut;
     }
 
-    float const riverKeep = noises && config.overworld.canyonDepth > 0.0f
+    float const riverKeep = noises && config.rivers.enabled
         ? riverValleyMask(*noises, worldBlockX, worldBlockZ, vanillaOffset, worldSeed) : 0.0f;
     CoastShape const coast = evaluateCoast(worldBlockX, worldBlockZ, worldSeed, vanillaOffset, config.coast, config.ocean,
                                            hScale, noises, riverKeep);
@@ -539,7 +542,7 @@ LandformSurfaceProbe probeLandformSurface(
     float cliffWeight = 0;
     if (config.enabled && config.overworld.enabled && config.coast.enabled
         && vanillaOffset > -0.65f && vanillaOffset < -0.22f) {
-        float const riverKeep = noises && config.overworld.canyonDepth > 0.0f
+        float const riverKeep = noises && config.rivers.enabled
             ? riverValleyMask(*noises, worldBlockX, worldBlockZ, vanillaOffset, worldSeed) : 0.0f;
         auto const shore = evaluateCoast(worldBlockX, worldBlockZ, worldSeed, vanillaOffset, config.coast, config.ocean,
                                          hScale, noises, riverKeep);

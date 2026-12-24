@@ -19,9 +19,17 @@ struct OverworldMacroConfig {
     float jaggednessBoost     = 0.06f;
     float mountainFactor      = 0.85f;
     float canyonDepth         = 0.12f;
+    int   canyonFloorY        = 45;
     int   peakHeight          = 314;
     float oceanProtectionMin  = -0.50f;
     float oceanProtectionMax  = -0.44f;
+};
+
+struct RiverConfig {
+    bool enabled = true;
+    float widthScale = 1.0f;
+    float depthScale = 1.0f;
+    float density = 1.0f;
 };
 
 // 地貌分区：造山带决定主峰、前陆与山麓，带外分区提供平原和局部地貌。
@@ -30,6 +38,8 @@ struct LandformConfig {
     bool  enabled             = true;
     int   provinceSize        = 2600;
     int   blendWidth          = 360;
+    float beltWidthScale      = 1.0f;
+    float beltLengthScale     = 1.0f;
     float vanillaWeight       = 4.0f;
     float hillsWeight         = 3.0f;
     float plateauWeight       = 2.0f;
@@ -148,6 +158,7 @@ struct Config {
     bool                    enabled   = true;
     std::string             preset    = std::string(kGrandTerrainPreset.name);
     OverworldMacroConfig    overworld = kGrandTerrainPreset.overworld;
+    RiverConfig             rivers{};
     LandformConfig          landforms = kGrandTerrainPreset.landforms;
     CoastConfig             coast     = kGrandTerrainPreset.coast;
     OceanConfig             ocean     = kGrandTerrainPreset.ocean;
@@ -159,6 +170,9 @@ struct Config {
 
 template <>
 struct is_reflectable<OverworldMacroConfig> : std::true_type {};
+
+template <>
+struct is_reflectable<RiverConfig> : std::true_type {};
 
 template <>
 struct is_reflectable<LandformConfig> : std::true_type {};

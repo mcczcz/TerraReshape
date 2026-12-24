@@ -39,6 +39,7 @@ namespace {
 
 using decoration::ChunkDecorator;
 using decoration::palette;
+DecorationHooks gHooks;
 
 // 原版 loadChunk 只把 Y=-64..255 的临时体积写入下方 20 个子区块，随后重算高度图。
 // 仅在高山接近网格顶时扩展工作副本，让地表绘制直接读到完整山体。
@@ -205,7 +206,7 @@ LL_TYPE_INSTANCE_HOOK(TerrainSurfaceHook, ll::memory::HookPriority::Normal, Over
         BlockVolume& box = target.mBlockVolume;
         TerrainVolume volume(box);
         if (binding && volume.isChunk() && !chunkPosNeedsBlending(cp)) {
-            bool const paintRiverBars = cfg->overworld.enabled && cfg->overworld.canyonDepth > 0;
+            bool const paintRiverBars = cfg->overworld.enabled && cfg->rivers.enabled;
             if (!paintHighMountains(chunk, box, *binding, cfg, paintRiverBars) && cfg->decoration.enabled)
                 decoration::paintSurface(chunk, volume, *binding, cfg, paintRiverBars);
         }
@@ -254,15 +255,20 @@ LL_TYPE_INSTANCE_HOOK(
 
 } // namespace
 
+DecorationHooks decorationHooks() { return gHooks; }
+
 void registerTerrainDecorationHook() {
-    registerStrongholdHook();
-    registerVillageResidentHooks();
-    registerHighWaterHook();
-    TerrainSurfaceHook::hook();
-    NaturalTreePositionHook::hook();
-    NaturalTreeSpawnHook::hook();
-    TreeDecorationScopeHook::hook();
-    TerrainDecorationHook::hook();
+    gHooks.strongholds = registerStrongholdHook();
+    gHooks.residents = registerVillageResidentHooks();
+    gHooks.water = registerHighWaterHook();
+    gHooks.surface = TerrainSurfaceHook::hook() == 0;
+    bool const position = NaturalTreePositionHook::hook() == 0;
+    bool const spawn = NaturalTreeSpawnHook::hook() == 0;
+    bool const scope = TreeDecorationScopeHook::hook() == 0;
+    gHooks.trees = position && spawn && scope;
+    gHooks.decoration = TerrainDecorationHook::hook() == 0;
+    auto const cfg = ConfigManager::getInstance().snapshot();
+    if (cfg->enabled && cfg->overworld.enabled && cfg->overworld.villages) inspectVillageTemplates(true);
 }
 
 void unregisterTerrainDecorationHook() {
@@ -274,6 +280,7 @@ void unregisterTerrainDecorationHook() {
     NaturalTreePositionHook::unhook();
     TerrainSurfaceHook::unhook();
     unregisterHighWaterHook();
+    gHooks = {};
 }
 
 } // namespace terra_reshape::worldgen

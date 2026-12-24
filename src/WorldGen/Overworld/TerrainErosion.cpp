@@ -12,7 +12,7 @@ using namespace macro;
 namespace {
 
 float riverCoastGate(Config const& config, float offset) noexcept {
-    return config.overworld.canyonDepth > 0.0f ? noise::smootherstep(-0.62f, -0.55f, offset) : 0.0f;
+    return config.rivers.enabled ? noise::smootherstep(-0.62f, -0.55f, offset) : 0.0f;
 }
 
 // 坡向与汇流都取下切前的完整地面，避免河网反向影响自己的选线。

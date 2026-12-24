@@ -119,9 +119,10 @@ LL_TYPE_INSTANCE_HOOK(
 
 } // namespace
 
-void registerVillageResidentHooks() {
-    VillageResidentsHook::hook();
-    VillageAreaResidentsHook::hook();
+bool registerVillageResidentHooks() {
+    bool const chunk = VillageResidentsHook::hook() == 0;
+    bool const area = VillageAreaResidentsHook::hook() == 0;
+    return chunk && area;
 }
 
 void unregisterVillageResidentHooks() {

@@ -12,7 +12,8 @@ class ConfigManager {
 public:
     static ConfigManager& getInstance();
     bool                  load(const std::filesystem::path& path);
-    bool                  saveAndPublish(Config config);
+    enum class PresetResult { Saved, Unknown, Failed };
+    PresetResult          savePreset(std::string_view name);
     std::shared_ptr<Config const> snapshot() const;
 
 private:

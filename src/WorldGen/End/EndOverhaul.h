@@ -13,7 +13,8 @@ struct EndTelemetry {
 void registerEndHooks();
 void unregisterEndHooks();
 
-[[nodiscard]] bool         isEndHookActive() noexcept;
+[[nodiscard]] bool         isEndIslandHookActive() noexcept;
+[[nodiscard]] bool         isEndLayerHookActive() noexcept;
 [[nodiscard]] EndTelemetry getEndTelemetry() noexcept;
 
 } // namespace terra_reshape::worldgen

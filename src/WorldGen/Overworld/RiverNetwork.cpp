@@ -264,7 +264,7 @@ Drainage& drainageFor(std::shared_ptr<Config const> const& config, OverworldNois
         graph.config = config;
         graph.noises = &noises;
         graph.seed = seed;
-        graph.spacing = 640.0 * std::max(0.25f, config->overworld.continentScale);
+        graph.spacing = 640.0 * std::max(0.25f, config->overworld.continentScale) / config->rivers.density;
         graph.nodes.fill({});
         graph.nearby.fill({});
         graph.stages.fill({});
@@ -316,14 +316,15 @@ RiverColumn sampleNetwork(Drainage& graph, int x, int z, float surfaceY, float c
         // 远距离查询可能已替换节点，候选列表只存坐标。
         if (!from.curveReady) graph.buildCurve(from, to);
         auto const& bend = from.oldBend;
-        double const bankLimit = stage && !bend.level ? 0.033 : 0.15;
+        auto const& rivers = graph.config->rivers;
+        double const bankLimit = (stage && !bend.level ? 0.033 : 0.15) * std::max(1.0f, rivers.widthScale);
         auto const [distSq, t, along, side] = closestPoint(from, wx, wz, bankLimit);
         if (distSq >= bankLimit * bankLimit) continue;
         int const area = graph.drainageArea(c, 12);
         float const join = noise::smoothstep(0.74f, 1.0f, t);
         float const flow = noise::lerp(static_cast<float>(area), static_cast<float>(graph.drainageArea(to.cell, 12)), join);
         float const steep = noise::lerp(from.reach.steep, to.reach.steep, join);
-        float const width = noise::lerp(0.013f, 0.008f, steep) * std::sqrt(flow);
+        float const width = noise::lerp(0.013f, 0.008f, steep) * std::sqrt(flow) * rivers.widthScale;
         float const r = static_cast<float>(std::sqrt(distSq)) / width;
         float const grade = noise::lerp(from.height, to.height, t);
         float gate = coastGate;
@@ -358,7 +359,7 @@ RiverColumn sampleNetwork(Drainage& graph, int x, int z, float surfaceY, float c
             int const step = static_cast<int>(std::floor(along / length * pools + 0.5));
             stage->activeChannel = true;
             stage->level = std::max(63, head - static_cast<int>(std::lround(double(drop) * step / pools)));
-            stage->depth = 1 + static_cast<int>((1.0f - r / 0.72f) * gate * (1.0f + 0.65f * std::sqrt(flow)));
+            stage->depth = 1 + static_cast<int>((1.0f - r / 0.72f) * gate * (1.0f + 0.65f * std::sqrt(flow)) * rivers.depthScale);
             stage->rapids = std::max(stage->rapids,
                 noise::smoothstep(0.05f, 0.22f, steep) * noise::smoothstep(1.0f, 5.0f, static_cast<float>(drop)));
             nearest = r;
@@ -389,7 +390,7 @@ RiverColumn sampleNetwork(Drainage& graph, int x, int z, float surfaceY, float c
             result.influence = std::max(result.influence, fan);
         }
         if (influence <= 0.0f && oldChannel <= 0.0f) continue;
-        float const depth = noise::lerp(from.reach.depth, to.reach.depth, t);
+        float const depth = noise::lerp(from.reach.depth, to.reach.depth, t) * rivers.depthScale;
         // 沿中心线保留纵坡，局部突起只允许有限下切，高台地上也能留下浅河床。
         float const relief = surfaceY - grade;
         float const localDepth = depth + 0.75f * relief / (1.0f + std::abs(relief) / depth);

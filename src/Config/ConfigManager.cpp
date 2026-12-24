@@ -2,6 +2,8 @@
 #define JSON_DIAGNOSTIC_POSITIONS 1
 #include "ConfigManager.h"
 #include "ConfigSerialization.h"
+#include "ConfigValidation.h"
+#include "WorldGen/Overworld/MacroTerrain.h"
 #include "mod/Global.h"
 #include <Windows.h>
 #include <algorithm>
@@ -145,7 +147,6 @@ bool ConfigManager::load(std::filesystem::path const& path) {
                 logger.warn(tr("config.save_error", e.what()));
             }
         }
-        logger.setLevel(next.logLevel);
         publish(std::move(next));
         return true;
     } catch (std::exception const& e) {
@@ -154,29 +155,33 @@ bool ConfigManager::load(std::filesystem::path const& path) {
     }
 }
 
-bool ConfigManager::saveAndPublish(Config config) {
+ConfigManager::PresetResult ConfigManager::savePreset(std::string_view name) {
     std::lock_guard lock(mWriteMutex);
     try {
-        std::string text;
-        if (std::filesystem::exists(mConfigPath)) {
-            text = readConfig(mConfigPath);
-            auto const disk = parseConfig(text);
-            patchConfig(text, disk, disk.get<Config>(), config);
-        } else {
-            text = Json(config).dump(4);
-        }
+        // 同一份磁盘内容既是预设的基准，也是 JSONC 局部替换的基准。
+        bool const exists = std::filesystem::exists(mConfigPath);
+        auto text = exists ? readConfig(mConfigPath) : Json(*snapshot()).dump(4);
+        auto const disk = parseConfig(text);
+        auto const loaded = disk.get<Config>();
+        auto config = loaded;
+        if (!worldgen::applyTerrainPreset(config, name)) return PresetResult::Unknown;
+        patchConfig(text, disk, loaded, config);
         writeConfig(mConfigPath, text);
         publish(std::move(config));
-        return true;
+        return PresetResult::Saved;
     } catch (std::exception const& e) {
         logger.error(tr("config.save_error", e.what()));
-        return false;
+        return PresetResult::Failed;
     }
 }
 
 std::shared_ptr<Config const> ConfigManager::snapshot() const { return mConfig.load(); }
 
 void ConfigManager::publish(Config config) {
+    normalizeConfig(config, [](auto const& key, auto before, auto effective) {
+        logger.warn(tr("config.adjusted", key, before, effective));
+    });
+    logger.setLevel(config.logLevel);
     mConfig.store(std::make_shared<Config const>(std::move(config)));
 }
 

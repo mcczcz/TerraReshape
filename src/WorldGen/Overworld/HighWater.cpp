@@ -37,7 +37,7 @@ void fillHighWater(TerrainVolume const& volume, ChunkPos const& cp, std::vector<
             c.lake = lakeAt(cfg, *binding.noises, wx, wz, binding.seed);
             if (c.lake.wet()) {
                 c.plannedLevel = c.lake.waterLevel(c.lake.channelLevel);
-            } else if (!c.lake.level && cfg->overworld.canyonDepth > 0) {
+            } else if (!c.lake.level && cfg->rivers.enabled) {
                 c.river = riverStageAt(cfg, *binding.noises, wx, wz, binding.seed);
                 c.plannedLevel = c.river.level;
             }
@@ -91,7 +91,7 @@ LL_TYPE_INSTANCE_HOOK(HighWaterHook, ll::memory::HookPriority::Normal, Overworld
     ChunkLocalNoiseCache const& cache, Aquifer* aquifer, TickUpdate&& tick, bool beards, std::vector<short>* heights) {
     auto cfg = ConfigManager::getInstance().snapshot();
     TerrainVolume volume(box);
-    bool const water = cfg->overworld.canyonDepth > 0 || cfg->decoration.tarnChance > 0;
+    bool const water = cfg->rivers.enabled || cfg->decoration.tarnChance > 0;
     bool const cleanup = cfg->overworld.volumetricTerrain && (cfg->landforms.enabled || cfg->coast.enabled)
                       && isOverworldCaveHookActive();
     if (!cfg->enabled || !cfg->overworld.enabled || (!water && !cleanup) || !volume.isChunk() || chunkPosNeedsBlending(cp))
@@ -107,7 +107,7 @@ LL_TYPE_INSTANCE_HOOK(HighWaterHook, ll::memory::HookPriority::Normal, Overworld
 
 } // namespace
 
-void registerHighWaterHook() { HighWaterHook::hook(); }
+bool registerHighWaterHook() { return HighWaterHook::hook() == 0; }
 void unregisterHighWaterHook() { HighWaterHook::unhook(); }
 
 } // namespace terra_reshape::worldgen

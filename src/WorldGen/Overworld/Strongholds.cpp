@@ -341,9 +341,10 @@ LL_TYPE_INSTANCE_HOOK(
 
 } // namespace
 
-void registerStrongholdHook() {
+bool registerStrongholdHook() {
     int const status = StrongholdHook::hook();
     if (status != 0) logger.error(tr("strongholds.hook_failed", status));
+    return status == 0;
 }
 
 void unregisterStrongholdHook() { StrongholdHook::unhook(); }

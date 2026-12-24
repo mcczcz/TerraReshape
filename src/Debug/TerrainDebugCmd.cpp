@@ -7,6 +7,8 @@
 #include "WorldGen/Overworld/CaveOverhaul.h"
 #include "WorldGen/Overworld/MacroTerrain.h"
 #include "WorldGen/Overworld/Villages.h"
+#include "WorldGen/Overworld/TerrainBiomes.h"
+#include "WorldGen/TerrainDecoration.h"
 #include "ll/api/command/CommandHandle.h"
 #include "ll/api/command/CommandRegistrar.h"
 #include "ll/api/command/runtime/ParamKind.h"
@@ -52,9 +54,18 @@ void registerCommandsNow() {
             auto const  cvTel = worldgen::getOverworldCaveTelemetry();
             auto const  ntTel = worldgen::getNetherTelemetry();
             auto const  edTel = worldgen::getEndTelemetry();
+            auto const hooks = worldgen::decorationHooks();
+            auto const biomes = worldgen::terrainBiomeStatus();
+            auto const templates = worldgen::inspectVillageTemplates(false);
+            auto const& ow = config.overworld;
+            auto const details = tr("status.hooks", biomes.hooks, biomes.loaded, biomes.total,
+                hooks.water, hooks.surface, hooks.decoration, hooks.trees, hooks.residents, hooks.strongholds,
+                templates.loaded, templates.total, worldgen::isEndIslandHookActive(), worldgen::isEndLayerHookActive());
+            auto const switches = tr("status.settings", config.rivers.enabled, config.decoration.tarnChance > 0,
+                ow.villages, ow.dungeons, ow.volumetricTerrain, config.end.outerIslandBoost > 0, config.end.verticalLayering > 0);
             output.success(fmt::format(
                 "[TerraReshape] enabled={} preset={}\n"
-                "  Hooks: OW_Macro={} OW_Caves={} Nether={} End={}\n"
+                "  Hooks: OW_Macro={} OW_Density={} Nether={}\n  {}\n  {}\n"
                 "  OW_Macro: samples={} reshaped={} lastOffset={:.3f}->{:.3f} maxDelta={:.3f}\n"
                 "  OW_Caves: chunks={} cellsCarved={}\n"
                 "  Nether:   chunks={} blocksMod={} | End: islandSamples={} chunks={} blocksMod={}\n"
@@ -65,7 +76,8 @@ void registerCommandsNow() {
                 worldgen::isOverworldMacroHookActive(),
                 worldgen::isOverworldCaveHookActive(),
                 worldgen::isNetherHookActive(),
-                worldgen::isEndHookActive(),
+                details,
+                switches,
                 owTel.sampleCount,
                 owTel.reshapedCount,
                 owTel.lastVanillaOffset,
@@ -236,16 +248,17 @@ void registerCommandsNow() {
         .execute([](CommandOrigin const&, CommandOutput& output, ll::command::RuntimeCommand const& runtime) {
             std::string const& name = runtime["name"].get<ll::command::ParamKind::String>();
             auto& manager = ConfigManager::getInstance();
-            Config next = *manager.snapshot();
-            if (!worldgen::applyTerrainPreset(next, name)) {
+            auto const result = manager.savePreset(name);
+            if (result == ConfigManager::PresetResult::Unknown) {
                 output.error("Unknown preset '{}'. Available: vanilla_plus, grand, extreme", name);
                 return;
             }
-            if (!manager.saveAndPublish(std::move(next))) {
+            if (result == ConfigManager::PresetResult::Failed) {
                 output.error("{}", tr("config.preset_save_failed"));
                 return;
             }
-            output.success("Applied preset '{}' and saved config (applies to newly generated chunks).", name);
+            I18n::getInstance().setLanguage(manager.snapshot()->language);
+            output.success("{}", tr("config.preset_applied", name));
         });
 
     // /terra reload

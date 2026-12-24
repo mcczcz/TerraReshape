@@ -29,6 +29,7 @@ using EndPrepareHeightsFn = void (*)(
 );
 
 core::DynamicHook     gEndPrepareHook;
+bool                  gIslandHookActive = false;
 EndPrepareHeightsFn   gOrigEndPrepare = nullptr;
 std::atomic<uint64_t> gIslandSamples{0};
 std::atomic<uint64_t> gEndChunks{0};
@@ -180,7 +181,7 @@ void endPrepareDetour(
 } // namespace
 
 void registerEndHooks() {
-    EndIslandHeightHook::hook();
+    gIslandHookActive = EndIslandHeightHook::hook() == 0;
     gEndPrepareHook.install(
         "TheEndGenerator::$prepareHeights",
         ll::memory::toFuncPtr(&TheEndGenerator::$prepareHeights),
@@ -192,10 +193,11 @@ void registerEndHooks() {
 void unregisterEndHooks() {
     gEndPrepareHook.uninstall();
     gOrigEndPrepare = nullptr;
-    EndIslandHeightHook::unhook();
+    if (gIslandHookActive && EndIslandHeightHook::unhook()) gIslandHookActive = false;
 }
 
-bool isEndHookActive() noexcept { return gEndPrepareHook.isInstalled(); }
+bool isEndIslandHookActive() noexcept { return gIslandHookActive; }
+bool isEndLayerHookActive() noexcept { return gEndPrepareHook.isInstalled(); }
 
 EndTelemetry getEndTelemetry() noexcept {
     return EndTelemetry{

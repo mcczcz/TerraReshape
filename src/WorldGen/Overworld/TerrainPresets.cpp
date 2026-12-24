@@ -137,10 +137,14 @@ bool applyTerrainPreset(Config& config, std::string_view presetName) {
     overworld.villages          = config.overworld.villages;
     overworld.dungeons          = config.overworld.dungeons;
     overworld.volumetricTerrain = config.overworld.volumetricTerrain;
+    overworld.canyonFloorY      = config.overworld.canyonFloorY;
+    auto landforms = preset->landforms;
+    landforms.beltWidthScale = config.landforms.beltWidthScale;
+    landforms.beltLengthScale = config.landforms.beltLengthScale;
 
     config.preset = preset->name;
     apply(config.overworld, overworld);
-    apply(config.landforms, preset->landforms);
+    apply(config.landforms, landforms);
     apply(config.coast, preset->coast);
     apply(config.ocean, preset->ocean);
 

@@ -9,12 +9,15 @@
     (sizeof("auto boost::pfr::detail::name_of_field_impl() [MsvcWorkaround = ") - 1, sizeof("}]") - 1, backward("."))
 #endif
 
-#include "Reflectable.h"
+#include "Config.h"
 #include "ll/api/io/LogLevel.h"
 #include <magic_enum/magic_enum.hpp>
 #include <nlohmann/json.hpp>
 
 #include <boost/pfr.hpp>
+#include <cmath>
+#include <limits>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -48,6 +51,7 @@ struct adl_serializer<T> {
     }
 
     static void from_json(const json& j, T& value) {
+        if (!j.is_object()) throw std::invalid_argument("expected object");
         const T        default_value{};
         constexpr auto field_count = boost::pfr::tuple_size_v<T>;
 
@@ -56,13 +60,33 @@ struct adl_serializer<T> {
                  constexpr std::string_view name = boost::pfr::get_name<I, T>();
 
                  if (j.contains(name)) {
-                     j.at(name).get_to(boost::pfr::get<I>(value));
+                     auto const& item = j.at(name);
+                     auto& field = boost::pfr::get<I>(value);
+                     using Field = std::remove_cvref_t<decltype(field)>;
+                     try {
+                         if constexpr (std::is_same_v<Field, int>) {
+                             if (!item.is_number_integer() || item.get<double>() < std::numeric_limits<int>::min()
+                                 || item.get<double>() > std::numeric_limits<int>::max())
+                                 throw std::invalid_argument("expected 32-bit integer");
+                         } else if constexpr (std::is_same_v<Field, float>) {
+                             if (!item.is_number() || !std::isfinite(item.get<float>()))
+                                 throw std::invalid_argument("expected finite number");
+                         }
+                         item.get_to(field);
+                     } catch (std::exception const& e) {
+                         throw std::invalid_argument(std::string(name) + ": " + e.what());
+                     }
                  } else {
                      boost::pfr::get<I>(value) = boost::pfr::get<I>(default_value);
                  }
              }()),
              ...);
         }(std::make_index_sequence<field_count>{});
+        if constexpr (std::is_same_v<T, terra_reshape::Config>) {
+            // 旧配置以峡谷切深兼作河网开关，仅在首次补键前读取旧语义。
+            if (!j.contains("rivers") || !j.at("rivers").contains("enabled"))
+                value.rivers.enabled = value.overworld.canyonDepth > 0;
+        }
     }
 };
 

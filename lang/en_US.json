@@ -1,6 +1,11 @@
 {
     "mod.loaded": "Mod loaded",
     "mod.enabled": "Mod enabled",
+    "config.adjusted": "Setting {} is out of range ({}). Effective value is {}.",
+    "config.preset_applied": "Saved preset {}. Terrain changes apply to new chunks.",
+    "villages.invalid_template": "Missing or invalid village template terrareshape:village/{}/{} ({}x{}x{}, expected 9x9x9). Layouts using it will be skipped.",
+    "status.hooks": "BiomeHooks={} CustomBiomes={}/{} Water={} Surface={} DecorationAndVillages={} Trees={} Residents={} Strongholds={} VillageTemplates={}/{} EndIslands={} EndLayers={}",
+    "status.settings": "Settings (subject to global and dimension switches) Rivers={} Lakes={} Villages={} Strongholds={} Volumetric={} EndIslands={} EndLayers={}",
     "resource_pack.ready": "Resource pack ready for joining players: {}",
     "resource_pack.missing": "TerraReshape resource pack not found. Check mods/TerraReshape/resource_packs/TerraReshape_RP/manifest.json and the server content log.",
     "resource_pack.unavailable": "TerraReshape could not activate its resource pack in the client pack stack. Joining players will not receive it.",

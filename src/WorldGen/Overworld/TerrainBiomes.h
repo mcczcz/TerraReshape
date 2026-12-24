@@ -16,6 +16,11 @@ std::unique_ptr<BiomeSource> wrapTerrainBiomes(
     OverworldNoises3d const& noises, BiomeRegistry const& registry, DimensionHeightRange const& range
 );
 bool enableTerrainBiomes();
+struct BiomeStatus {
+    bool hooks{};
+    int loaded{}, total{};
+};
+BiomeStatus terrainBiomeStatus();
 void disableTerrainBiomes();
 bool restoreTerrainBiomeSources();
 

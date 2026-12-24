@@ -56,7 +56,7 @@ LakePlan planLake(std::shared_ptr<Config const> const& cfg, OverworldNoises3d co
     auto unit = [h](uint32_t salt) { return noise::hashToUnit(noise::rehash(h, salt)); };
     int const cx = gx * lakeGrid + 192, cz = gz * lakeGrid + 192;
     // 仅在抽中的网格探测谷底。河道投影落在网格中央时优先选用，避免跨网格争用。
-    bool const rivers = cfg->overworld.canyonDepth > 0;
+    bool const rivers = cfg->rivers.enabled;
     auto const anchor = rivers ? riverAnchorAt(cfg, noises, cx, cz, seed, 104) : RiverAnchor{};
     bool const linked = anchor.level >= 66 && anchor.level <= 264 && anchor.slope < 0.24f;
     int x = linked ? anchor.x : cx, z = linked ? anchor.z : cz;

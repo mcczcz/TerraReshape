@@ -42,10 +42,12 @@ struct MountainBelt {
     BeltProfile profile;
 };
 
-MountainBelt mountainBelt(double x, double z, uint64_t seed) noexcept {
+MountainBelt mountainBelt(double x, double z, uint64_t seed, LandformConfig const& cfg) noexcept {
     uint32_t const h = static_cast<uint32_t>(salt(seed, 0x6E01));
     float const angle = unit(h, 1) * static_cast<float>(kTwoPi);
-    auto const [u, v] = rotate(x, z, angle);
+    auto const [crossAxis, alongAxis] = rotate(x, z, angle);
+    double const u = crossAxis / cfg.beltWidthScale;
+    double const v = alongAxis / cfg.beltLengthScale;
     double const period = 4500.0 + 3500.0 * unit(h, 2);
     auto const bend = noise::perlin2DGrad(u / 5100.0, v / 3500.0, salt(seed, 0x6E11));
     auto const drift = noise::perlin2DGrad(u / 9200.0, v / 7800.0, salt(seed, 0x6E12));
@@ -364,7 +366,7 @@ LandformSample sampleLandforms(
     float const plainShare = provincePick[static_cast<size_t>(Landform::Vanilla)] / baseTotal;
     provincePick[static_cast<size_t>(Landform::Vanilla)] = 0;
 
-    auto const belt = mountainBelt(worldBlockX, worldBlockZ, worldSeed);
+    auto const belt = mountainBelt(worldBlockX / scale, worldBlockZ / scale, worldSeed, cfg);
     out.ridgeY = belt.ridgeY;
     out.summit = belt.summit;
     if (cfg.alpineWeight > 0) {

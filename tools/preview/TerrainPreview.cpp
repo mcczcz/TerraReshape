@@ -1,4 +1,5 @@
 #include "Config/ConfigSerialization.h"
+#include "Config/ConfigValidation.h"
 #include "Core/Noise/Noise.h"
 #include "PreviewMap.h"
 #include "Report.h"
@@ -286,7 +287,11 @@ int wmain(int argc, wchar_t** argv) {
         if (size < 2 || size > 2048 || step < 1 || step > 128
             || cx < -30000000 || cx > 30000000 || cz < -30000000 || cz > 30000000)
             throw std::runtime_error("Preview dimensions or coordinates out of range");
-        render(std::make_shared<Config const>(json.get<Config>()), argv[2],
+        auto config = json.get<Config>();
+        terra_reshape::normalizeConfig(config, [](auto key, auto before, auto after) {
+            std::cerr << key << " " << before << " -> " << after << '\n';
+        });
+        render(std::make_shared<Config const>(config), argv[2],
                static_cast<uint64_t>(std::stoll(argv[3])), cx, cz, size, step);
     } catch (std::exception const& error) {
         std::cerr << error.what() << '\n';

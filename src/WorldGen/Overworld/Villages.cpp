@@ -3,6 +3,7 @@
 #include "WorldGen/Overworld/VillagePlan.h"
 
 #include "Config/ConfigManager.h"
+#include "ll/api/service/Bedrock.h"
 #include "WorldGen/Decoration/Palette.h"
 #include "mc/world/actor/ActorDefinitionIdentifier.h"
 #include "mc/world/level/BlockPalette.h"
@@ -46,8 +47,10 @@ std::mutex                                     cacheMutex;
 std::map<PlanKey, std::shared_ptr<Plan const>> plans;
 std::shared_ptr<Config const>                  planConfig;
 
+bool templatesReady(Level& level, Plan const& plan);
+
 template <class Make>
-std::shared_ptr<Plan const> cached(PlanKey key, std::shared_ptr<Config const> const& cfg, Make make) {
+std::shared_ptr<Plan const> cached(PlanKey key, std::shared_ptr<Config const> const& cfg, BlockSource& region, Make make) {
     {
         std::lock_guard lock(cacheMutex);
         if (planConfig != cfg) {
@@ -56,7 +59,10 @@ std::shared_ptr<Plan const> cached(PlanKey key, std::shared_ptr<Config const> co
         }
         if (auto it = plans.find(key); it != plans.end()) return it->second;
     }
-    auto            built = std::make_shared<Plan const>(make());
+    // 自然生成和定位共用已检查的规划，任何一栋缺失都不能先清林、修路。
+    auto plan = make();
+    if (!templatesReady(region.getLevel(), plan)) plan = {};
+    auto built = std::make_shared<Plan const>(std::move(plan));
     std::lock_guard lock(cacheMutex);
     if (planConfig == cfg) {
         if (plans.size() >= 512) plans.clear();
@@ -79,17 +85,26 @@ Block const* village::material(std::string_view id) {
 
 namespace {
 
-StructureTemplate& villageTemplate(BlockSource& region, VillageStyle const& style, std::string_view name) {
-    auto              manager = region.getLevel().getStructureManager();
+StructureTemplate& villageTemplate(Level& level, VillageStyle const& style, std::string_view name) {
+    auto              manager = level.getStructureManager();
     std::string       id      = "terrareshape:village/" + std::string(style.name) + "/" + std::string(name);
     static std::mutex templateMutex;
     std::lock_guard   lock(templateMutex);
     auto&             building = manager->getOrCreate(id);
     if (building.rawSize().x == 0) {
-        auto& level = region.getLevel();
         manager->load(building, level.getServerResourcePackManager(), nullptr);
     }
     return building;
+}
+
+bool validTemplate(StructureTemplate const& building) {
+    return building.rawSize() == BlockPos{9, 9, 9};
+}
+
+bool templatesReady(Level& level, Plan const& plan) {
+    return std::ranges::all_of(plan.lots, [&](Lot const& lot) {
+        return validTemplate(villageTemplate(level, *plan.style, lot.name));
+    });
 }
 
 std::string villageKey(std::string_view style, Point p) {
@@ -98,7 +113,7 @@ std::string villageKey(std::string_view style, Point p) {
 
 void render(Plan const& plan, BlockSource& region, ChunkPos cp) {
     if (plan.lots.empty() && plan.lanes.empty()) return;
-    auto load = [&](std::string_view name) -> StructureTemplate& { return villageTemplate(region, *plan.style, name); };
+    if (!templatesReady(region.getLevel(), plan)) return;
     auto* paving = material(plan.style->paving);
     auto* base   = material(plan.style->foundation);
     auto* air    = material("air");
@@ -167,8 +182,7 @@ void render(Plan const& plan, BlockSource& region, ChunkPos cp) {
     }
     for (auto const& lot : plan.lots) {
         if (chunkOf(lot.center) != cp) continue;
-        auto& building = load(lot.name);
-        if (building.rawSize() != BlockPos{9, 9, 9}) continue;
+        auto& building = villageTemplate(region.getLevel(), *plan.style, lot.name);
         for (int dx = -4; dx <= 4; ++dx)
             for (int dz = -4; dz <= 4; ++dz)
                 if (!stilts || ((dx % 4) == 0 && (dz % 4) == 0)) support(shift(lot.center, {dx, dz}, 1), lot.floor);
@@ -226,12 +240,35 @@ std::shared_ptr<Plan const> settlement(
     bool occupied = false;
     villages.foreachIntersectingStructureStart(area, [&](StructureStart& start) { occupied |= start.isValid(); });
     if (occupied || gen.chunkPosNeedsBlending(cp)) return {};
-    return cached({&gen, seed, cp.x, cp.z, false}, cfg, [&] {
+    return cached({&gen, seed, cp.x, cp.z, false}, cfg, region, [&] {
         return newVillage(gen, region, center, positionSeed(seed ^ 0x56494c4cULL, cell(cp.x), cell(cp.z)));
     });
 }
 
 } // namespace
+
+VillageTemplates inspectVillageTemplates(bool report) {
+    VillageTemplates result;
+    auto level = ll::service::getLevel();
+    if (!level || !level->getServerResourcePackManager()) return result;
+    auto check = [&](VillageStyle const& style, std::string_view name) {
+        ++result.total;
+        auto const& building = villageTemplate(*level, style, name);
+        if (validTemplate(building)) ++result.loaded;
+        else if (report) {
+            auto const size = building.rawSize();
+            logger.warn(tr("villages.invalid_template", style.name, name, size.x, size.y, size.z));
+        }
+    };
+    for (auto style : {&plateau, &alpine, &marsh, &jungle}) {
+        check(*style, "square");
+        for (auto name : homes) check(*style, name);
+        for (auto name : style->buildings) check(*style, name);
+    }
+    for (auto const& style : extensions)
+        for (auto name : style.buildings) check(style, name);
+    return result;
+}
 
 VillageChunk planVillages(OverworldGeneratorMultinoise& gen, BlockSource& region, ChunkPos const& cp, uint64_t seed) {
     auto cfg = ConfigManager::getInstance().snapshot();
@@ -267,7 +304,7 @@ VillageChunk planVillages(OverworldGeneratorMultinoise& gen, BlockSource& region
         if (village.style) native.push_back(std::move(village));
     });
     for (auto const& village : native) {
-        auto plan = cached({&gen, seed, village.start.x, village.start.z, true}, cfg, [&] {
+        auto plan = cached({&gen, seed, village.start.x, village.start.z, true}, cfg, region, [&] {
             return extendVillage(gen, region, village, positionSeed(seed, village.start.x, village.start.z));
         });
         streetPlans.push_back(std::move(plan));
@@ -285,9 +322,6 @@ VillageChunk planVillages(OverworldGeneratorMultinoise& gen, BlockSource& region
     };
     for (auto const& plan : streetPlans) {
         if (plan->lots.empty() && plan->lanes.empty()) continue;
-        // 缺少模板包时不改街面，也不为未生成的房屋清林。
-        if (!plan->lots.empty() && villageTemplate(region, *plan->style, plan->lots.front().name).rawSize().x != 9)
-            continue;
         bool intersects = false;
         for (auto const& lot : plan->lots) {
             reserve(lot.center, 4 + 4);
@@ -362,8 +396,7 @@ locateVillage(Dimension& dimension, uint64_t seed, int x, int z, std::string_vie
         // 已经探索过的相邻宅地也不会再触发生成。
         bool complete = std::ranges::all_of(plan->lots, [&](Lot const& lot) {
             auto lotChunk = chunkOf(lot.center);
-            return !source.isChunkSaved(lotChunk) && !source.getExistingChunk(lotChunk)
-                && villageTemplate(region, *candidate, lot.name).rawSize() == BlockPos{9, 9, 9};
+            return !source.isChunkSaved(lotChunk) && !source.getExistingChunk(lotChunk);
         });
         if (complete) return VillageLocation{p.first, plan->lots.front().floor + 1, p.second, false};
     }

@@ -28,14 +28,6 @@ namespace terra_reshape::worldgen::village {
 
 namespace {
 
-constexpr VillageStyle extensions[] = {
-    {"plains",  "grass_path",       "cobblestone",  {"bakery", "market", "kitchen_garden", "windmill"}},
-    {"desert",  "smooth_sandstone", "sandstone",    {"courtyard", "caravan_stop", "pottery_kiln", "rug_stall"}},
-    {"savanna", "grass_path",       "stone",        {"stockyard", "drying_barn", "dye_yard", "tannery"}},
-    {"taiga",   "grass_path",       "cobblestone",  {"woodworks", "hunters_lodge", "sawmill", "smokehouse"}},
-    {"snowy",   "spruce_planks",    "stone_bricks", {"warmhouse", "winter_store", "repair_shop", "greenhouse"}},
-};
-
 // 固定洗牌算法，避免不同标准库的随机分布影响同一种子的布局。
 template <class Range>
 void shuffleBySeed(Range& items, uint64_t seed) {

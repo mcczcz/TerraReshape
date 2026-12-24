@@ -33,7 +33,11 @@ VillageChunk planVillages(
     ChunkPos const&               chunk,
     uint64_t                      seed
 );
-void registerVillageResidentHooks();
+struct VillageTemplates {
+    int loaded{}, total{};
+};
+VillageTemplates inspectVillageTemplates(bool report);
+bool registerVillageResidentHooks();
 void unregisterVillageResidentHooks();
 struct VillageLocation {
     int x, y, z;

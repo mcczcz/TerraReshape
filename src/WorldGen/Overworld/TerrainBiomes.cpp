@@ -362,6 +362,11 @@ public:
         ++gSourceGeneration;
     }
 
+    int loadedBiomes() const {
+        return int(std::count_if(palette.begin() + static_cast<size_t>(Kind::Hills), palette.end(),
+                                 [](auto* biome) { return biome != nullptr; }));
+    }
+
     Snapshot activeConfig() const {
         if (!gEnabled.load(std::memory_order_acquire)) return {};
         auto cfg = ConfigManager::getInstance().snapshot();
@@ -670,6 +675,17 @@ std::unique_ptr<BiomeSource> wrapTerrainBiomes(std::unique_ptr<BiomeSource> sour
     float const angle = static_cast<float>(prevailingWindAngle(seed));
     World world{owner, noises, seed, range.mMin, range.mMax, std::cos(angle), std::sin(angle)};
     return std::make_unique<TerrainSource>(std::move(source), world, registry, owner.mChunkBlenderFactory.get());
+}
+
+BiomeStatus terrainBiomeStatus() {
+    std::lock_guard lock(gMutex);
+    BiomeStatus status{gEnabled.load(), 0, int(biomeNames.size()) - int(TerrainBiome::Hills)};
+    if (!gSources.empty()) {
+        status.loaded = status.total;
+        for (auto const& [factory, source] : gSources)
+            status.loaded = std::min(status.loaded, source->loadedBiomes());
+    }
+    return status;
 }
 
 bool enableTerrainBiomes() {

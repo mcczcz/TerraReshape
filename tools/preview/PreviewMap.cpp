@@ -156,10 +156,10 @@ struct Sampler {
             p.water = Water::SeaLevel;
         }
         if (!cfg->enabled || !cfg->overworld.enabled ||
-            (cfg->overworld.canyonDepth <= 0 && cfg->decoration.tarnChance <= 0)) return;
+            (!cfg->rivers.enabled && cfg->decoration.tarnChance <= 0)) return;
         auto const lake = lakeAt(cfg,input,x,z,seed);
         RiverStage river{};
-        if (!lake.level && cfg->overworld.canyonDepth > 0) river = riverStageAt(cfg,input,x,z,seed);
+        if (!lake.level && cfg->rivers.enabled) river = riverStageAt(cfg,input,x,z,seed);
         int const level = lake.level ? lake.waterLevel(oldTop-1) : std::min(oldTop-1,river.level);
         if (!lake.level && level <= 63) return;
         if (lake.wet() || river.level > 63) {

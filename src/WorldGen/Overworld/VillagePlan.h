@@ -48,6 +48,14 @@ inline constexpr VillageStyle jungle{
     {"fletcher", "map_room", "seed_nursery", "cocoa_garden"}
 };
 
+inline constexpr VillageStyle extensions[] = {
+    {"plains",  "grass_path",       "cobblestone",  {"bakery", "market", "kitchen_garden", "windmill"}},
+    {"desert",  "smooth_sandstone", "sandstone",    {"courtyard", "caravan_stop", "pottery_kiln", "rug_stall"}},
+    {"savanna", "grass_path",       "stone",        {"stockyard", "drying_barn", "dye_yard", "tannery"}},
+    {"taiga",   "grass_path",       "cobblestone",  {"woodworks", "hunters_lodge", "sawmill", "smokehouse"}},
+    {"snowy",   "spruce_planks",    "stone_bricks", {"warmhouse", "winter_store", "repair_shop", "greenhouse"}},
+};
+
 using Point = std::pair<int, int>;
 
 inline Point    shift(Point p, Point d, int n) { return {p.first + d.first * n, p.second + d.second * n}; }
