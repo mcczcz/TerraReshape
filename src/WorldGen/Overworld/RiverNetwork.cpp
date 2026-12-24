@@ -80,19 +80,29 @@ struct Drainage {
     double spacing{};
     std::array<Node, 32 * 32> nodes{};
 
-    int chunkX{}, chunkZ{};
-    bool candidatesReady{};
-    std::array<Cell, 36> candidates{};
-    int candidateCount{};
+    struct Reaches {
+        int chunkX{}, chunkZ{};
+        bool ready{};
+        std::array<Cell, 36> cells{};
+        int count{};
+    };
+    struct StageEntry {
+        int x{}, z{};
+        bool valid{};
+        RiverStage stage{};
+    };
+    std::array<Reaches, 4 * 4> nearby{};
+    std::array<StageEntry, 32 * 32> stages{};
 
-    // 同一区块及其边缘反复查询同一批河段。每块只路由一次邻域，干地逐柱查询直接返回。
-    void selectReaches(int x, int z) noexcept {
+    // 填水逐行扫过区块两侧的边界，保留相邻区块的候选河段。
+    Reaches const& selectReaches(int x, int z) noexcept {
         int const cx = x >> 4, cz = z >> 4;
-        if (candidatesReady && cx == chunkX && cz == chunkZ) return;
-        candidatesReady = true;
-        chunkX = cx;
-        chunkZ = cz;
-        candidateCount = 0;
+        auto& list = nearby[(cx & 3) * 4 + (cz & 3)];
+        if (list.ready && cx == list.chunkX && cz == list.chunkZ) return list;
+        list.ready = true;
+        list.chunkX = cx;
+        list.chunkZ = cz;
+        list.count = 0;
         double const x0 = cx * 16 / spacing, z0 = cz * 16 / spacing;
         double const x1 = (cx * 16 + 15) / spacing, z1 = (cz * 16 + 15) / spacing;
         for (int gz = static_cast<int>(std::floor(z0 - 0.70)) - 1; gz <= static_cast<int>(std::floor(z1 + 0.70)) + 1; ++gz) {
@@ -102,9 +112,10 @@ struct Drainage {
                 if (from.outlet == c) continue;
                 buildCurve(from, route(from.outlet));
                 if (x1 >= from.lo.x - kValleyLimit && x0 <= from.hi.x + kValleyLimit &&
-                    z1 >= from.lo.z - kValleyLimit && z0 <= from.hi.z + kValleyLimit) candidates[candidateCount++] = c;
+                    z1 >= from.lo.z - kValleyLimit && z0 <= from.hi.z + kValleyLimit) list.cells[list.count++] = c;
             }
         }
+        return list;
     }
 
     float heightAt(double x, double z) const noexcept {
@@ -246,19 +257,18 @@ struct Drainage {
     }
 };
 
-Drainage& reachesAt(std::shared_ptr<Config const> const& config, OverworldNoises3d const& noises,
-                    int x, int z, uint64_t seed) noexcept {
+Drainage& drainageFor(std::shared_ptr<Config const> const& config, OverworldNoises3d const& noises,
+                      uint64_t seed) noexcept {
     thread_local Drainage graph;
-    double const spacing = 640.0 * std::max(0.25f, config->overworld.continentScale);
     if (graph.noises != &noises || graph.seed != seed || graph.config != config) {
         graph.config = config;
         graph.noises = &noises;
         graph.seed = seed;
-        graph.spacing = spacing;
+        graph.spacing = 640.0 * std::max(0.25f, config->overworld.continentScale);
         graph.nodes.fill({});
-        graph.candidatesReady = false;
+        graph.nearby.fill({});
+        graph.stages.fill({});
     }
-    graph.selectReaches(x, z);
     return graph;
 }
 
@@ -291,19 +301,20 @@ float headwaterGate(int area, float t) noexcept {
     return area == 1 ? noise::smootherstep(0.0f, 0.20f, t) : 1.0f;
 }
 
-RiverColumn sampleNetwork(std::shared_ptr<Config const> const& config, OverworldNoises3d const& noises,
-                          int x, int z, uint64_t seed, float surfaceY, float coastGate, RiverStage* stage) noexcept {
-    auto& graph = reachesAt(config, noises, x, z, seed);
+RiverColumn sampleNetwork(Drainage& graph, int x, int z, float surfaceY, float coastGate, RiverStage* stage) noexcept {
+    auto const& candidates = graph.selectReaches(x, z);
     double const wx = x / graph.spacing, wz = z / graph.spacing;
     RiverColumn result{surfaceY, 0.0f};
     float deposit = 0.0f;
     float nearest = 0.72f;
     RiverStage backwater{};
     // 纳入邻格外弯与河岸。先按缓存的包围盒筛选，再求距河心最近的位置。
-    for (int index = 0; index < graph.candidateCount; ++index) {
-        Cell const c = graph.candidates[index];
+    for (int index = 0; index < candidates.count; ++index) {
+        Cell const c = candidates.cells[index];
         auto& from = graph.route(c);
         auto const& to = graph.route(from.outlet);
+        // 远距离查询可能已替换节点，候选列表只存坐标。
+        if (!from.curveReady) graph.buildCurve(from, to);
         auto const& bend = from.oldBend;
         double const bankLimit = stage && !bend.level ? 0.033 : 0.15;
         auto const [distSq, t, along, side] = closestPoint(from, wx, wz, bankLimit);
@@ -317,7 +328,7 @@ RiverColumn sampleNetwork(std::shared_ptr<Config const> const& config, Overworld
         float const grade = noise::lerp(from.height, to.height, t);
         float gate = coastGate;
         if (stage && grade > 63.0f)
-            gate = noise::smootherstep(-0.62f, -0.55f, vanillaOffsetAt(noises, x, z));
+            gate = noise::smootherstep(-0.62f, -0.55f, vanillaOffsetAt(*graph.noises, x, z));
         gate *= headwaterGate(area, t);
         float oldChannel = 0, bench = 0, pointBar = 0, oldBed = 0;
         if (bend.level) {
@@ -415,13 +426,18 @@ RiverColumn sampleNetwork(std::shared_ptr<Config const> const& config, Overworld
 
 RiverColumn carveRiverNetwork(std::shared_ptr<Config const> const& config, OverworldNoises3d const& noises,
                               int x, int z, uint64_t seed, float surfaceY, float coastGate) noexcept {
-    return sampleNetwork(config, noises, x, z, seed, surfaceY, coastGate, nullptr);
+    return sampleNetwork(drainageFor(config, noises, seed), x, z, surfaceY, coastGate, nullptr);
 }
 
 RiverStage riverStageAt(std::shared_ptr<Config const> const& config, OverworldNoises3d const& noises,
                        int x, int z, uint64_t seed) noexcept {
+    auto& graph = drainageFor(config, noises, seed);
+    // 18×18 的填水采样与后续沙洲绘制共用水位，空河段也可复用。
+    auto& cached = graph.stages[(x & 31) * 32 + (z & 31)];
+    if (cached.valid && cached.x == x && cached.z == z) return cached.stage;
     RiverStage stage;
-    sampleNetwork(config, noises, x, z, seed, 0.0f, 1.0f, &stage);
+    sampleNetwork(graph, x, z, 0.0f, 1.0f, &stage);
+    cached = {x, z, true, stage};
     return stage;
 }
 

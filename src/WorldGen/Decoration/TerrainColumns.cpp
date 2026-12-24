@@ -58,11 +58,16 @@ std::shared_ptr<SurfaceSamples const> TerrainColumns::surfaceSamplesAt(
     constexpr unsigned span = 16;
     static std::array<Entry, span * span> cache{};
     auto& entry = cache[(static_cast<unsigned>(chunkX) % span) * span + static_cast<unsigned>(chunkZ) % span];
-    std::lock_guard lock(entry.mutex);
-    if (entry.config == config && entry.noises == noises && entry.seed == seed && entry.x == chunkX && entry.z == chunkZ) {
-        return entry.samples;
+    auto matches = [&] {
+        return entry.config == config && entry.noises == noises && entry.seed == seed
+            && entry.x == chunkX && entry.z == chunkZ;
+    };
+    {
+        std::lock_guard lock(entry.mutex);
+        if (matches()) return entry.samples;
     }
 
+    // 锁外采样，映射到同一槽位的其他区块不必等待整张网格计算完成。
     auto samples = std::make_shared<SurfaceSamples>();
     bool const probeLandforms = config->overworld.enabled && (config->landforms.enabled || config->coast.enabled);
     for (int i = 0; i < 5; ++i) {
@@ -77,6 +82,8 @@ std::shared_ptr<SurfaceSamples const> TerrainColumns::surfaceSamplesAt(
             }
         }
     }
+    std::lock_guard lock(entry.mutex);
+    if (matches()) return entry.samples;
     entry.config = config;
     entry.noises = noises;
     entry.seed = seed;
