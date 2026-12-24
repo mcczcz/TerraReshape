@@ -6,11 +6,13 @@
 #include "mc/world/level/levelgen/structure/BoundingBox.h"
 
 #include <array>
+#include <cmath>
 #include <map>
 #include <set>
 #include <vector>
 
 class Block;
+class Level;
 class VillageStart;
 class WorldGenerator;
 
@@ -21,7 +23,17 @@ struct VillageStyle {
     std::array<std::string_view, 4> buildings;
 };
 
-inline constexpr std::array<std::string_view, 4> homes{"house", "longhouse", "veranda", "tower_house"};
+inline constexpr std::array<std::string_view, 6> homes{
+    "house", "longhouse", "veranda", "tower_house", "cabin", "family_house"
+};
+inline constexpr std::array<std::string_view, 6> facilities{
+    "barn", "hall", "chapel", "allotment", "orchard", "pasture"
+};
+
+enum class History { Normal, Prosperous, Remote, Abandoned, Flooded, Snowbound, Infected };
+inline constexpr int villageRadius = 4; // 区块。候选点离网格边界至少五个区块。
+
+BlockPos templateSize(Level& level, VillageStyle const& style, std::string_view name);
 
 inline constexpr VillageStyle plateau{
     "plateau",
@@ -66,6 +78,18 @@ struct Lot {
     int              floor;
     Point            outward; // 门口指向街道
     std::string_view name;
+    BlockPos         size;
+
+    int radiusX() const { return (outward.first ? size.z : size.x) / 2; }
+    int radiusZ() const { return (outward.first ? size.x : size.z) / 2; }
+    bool contains(Point p, int margin = 0) const {
+        return std::abs(p.first - center.first) <= radiusX() + margin
+            && std::abs(p.second - center.second) <= radiusZ() + margin;
+    }
+    bool fitsChunk() const {
+        return chunkOf({center.first - radiusX(), center.second - radiusZ()})
+            == chunkOf({center.first + radiusX(), center.second + radiusZ()});
+    }
 };
 struct Lane {
     int                y;
@@ -78,6 +102,7 @@ struct Plan {
     VillageStyle const*   style{};
     std::vector<Lot>      lots;
     std::map<Point, Lane> lanes;
+    History               history{};
 };
 
 struct NativePiece {
@@ -93,6 +118,9 @@ struct NativeVillage {
 };
 
 int cell(int chunk);
+Point homeAnchor(ChunkPos cp, uint64_t roll);
+uint64_t villageRoll(uint64_t seed, int gx, int gz);
+History historyFor(uint64_t roll, VillageStyle const* style = nullptr);
 Point candidateCenter(int gx, int gz, uint64_t seed);
 uint64_t positionSeed(uint64_t seed, int x, int z);
 VillageStyle const* candidateStyle(WorldGenerator& gen, Point center);

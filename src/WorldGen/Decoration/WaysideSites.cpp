@@ -21,10 +21,10 @@ using village::Point;
 using village::shift;
 
 bool nearStructure(OverworldGeneratorMultinoise& gen, int cx, int cz, int y, uint64_t seed, bool villages) {
-    // 自建村最大半径两个区块，原版村额外预留街边扩建空间。
+    // 自建村在外围宅地之外再留一个区块，原版村额外预留街边扩建空间。
     if (villages) {
         auto [x, z] = village::candidateCenter(village::cell(cx), village::cell(cz), seed);
-        if (std::abs((x >> 4) - cx) <= 3 && std::abs((z >> 4) - cz) <= 3) return true;
+        if (std::max(std::abs((x >> 4) - cx), std::abs((z >> 4) - cz)) <= village::villageRadius + 1) return true;
     }
     int x = cx * 16, z = cz * 16;
     BoundingBox area{{x - 26, y - 10, z - 26}, {x + 41, y + 20, z + 41}};

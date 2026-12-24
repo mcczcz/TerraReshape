@@ -6,6 +6,7 @@
 #include "Core/WorldContext.h"
 #include "ll/api/memory/Hook.h"
 #include "mc/world/actor/ActorDefinitionIdentifier.h"
+#include "mc/world/actor/Mob.h"
 #include "mc/world/level/BlockSource.h"
 #include "mc/world/level/Level.h"
 #include "mc/world/level/Spawner.h"
@@ -43,17 +44,25 @@ void populateHomes(WorldGenerator const& gen, BlockSource& region, BoundingBox c
     auto* marker = material("structure_void");
     auto* base   = material("cobblestone");
     if (!marker || !base) return;
-    for (int x = ((area.min.x + 7) >> 4) * 16 + 8; x <= area.max.x; x += 16) {
-        for (int z = ((area.min.z + 7) >> 4) * 16 + 8; z <= area.max.z; z += 16) {
-            auto center = candidateCenter(cell(x >> 4), cell(z >> 4), binding->seed);
-            if (std::abs(x - center.first) > 32 || std::abs(z - center.second) > 32) continue;
+    for (int cx = area.min.x >> 4; cx <= area.max.x >> 4; ++cx) {
+        for (int cz = area.min.z >> 4; cz <= area.max.z >> 4; ++cz) {
+            auto center = candidateCenter(cell(cx), cell(cz), binding->seed);
+            auto cp = chunkOf(center);
+            if (std::max(std::abs(cx - cp.x), std::abs(cz - cp.z)) > villageRadius) continue;
+            auto roll = villageRoll(binding->seed, cell(cx), cell(cz));
+            auto history = historyFor(roll);
+            bool infected = history == History::Infected;
+            bool square = cp == ChunkPos{cx, cz};
+            if (history == History::Abandoned || (square && infected)) continue;
+            auto [x, z] = square ? center : homeAnchor({cx, cz}, roll);
+            if (x < area.min.x || x > area.max.x || z < area.min.z || z > area.max.z) continue;
             // 粗树冠有时盖过房顶，扫描本列以识别已保存的住宅标记。
             for (int y = std::min<int>(area.max.y, region.getMaxHeight() - 2);
                  y >= std::max<int>(area.min.y, region.getMinHeight() + 2);
                  --y) {
                 BlockPos pending{x, y - 2, z};
                 if (&region.getBlock(pending) != marker || !region.getBlock({x, y, z}).isAir()) continue;
-                if (center == Point{x, z}) {
+                if (square) {
                     if (spawnVillageGuard(region, x, y, z))
                         region.setBlockAndRetainCompatibleBlockActor(pending, *base, 2);
                     break;
@@ -69,11 +78,12 @@ void populateHomes(WorldGenerator const& gen, BlockSource& region, BoundingBox c
                         return region.getBlock({x + d.first, y, z + d.second}).getTypeName() == "minecraft:bed";
                     }))
                     continue;
-                ActorDefinitionIdentifier villager("minecraft:villager_v2");
+                ActorDefinitionIdentifier villager(infected ? "minecraft:zombie_villager_v2:from_village" : "minecraft:villager_v2");
                 auto*                     resident =
                     region.getLevel()
                         .getSpawner()
                         .spawnMob(region, villager, nullptr, {x + 0.5f, float(y), z + 0.5f}, false, true, false);
+                if (resident && infected) resident->setPersistent();
                 if (resident) region.setBlockAndRetainCompatibleBlockActor(pending, *base, 2);
                 break;
             }

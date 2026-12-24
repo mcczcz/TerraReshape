@@ -21,7 +21,6 @@
 #include <algorithm>
 #include <cmath>
 #include <queue>
-#include <span>
 #include <unordered_map>
 
 namespace terra_reshape::worldgen::village {
@@ -63,6 +62,12 @@ struct Surface {
 class Survey {
 public:
     Survey(OverworldGeneratorMultinoise& g, BlockSource& r) : generator(g), region(r) {}
+    BlockPos size(VillageStyle const& style, std::string_view name) {
+        auto [it, added] = sizes.try_emplace(name);
+        if (added) it->second = templateSize(region.getLevel(), style, name);
+        return it->second;
+    }
+    int ceiling() const { return region.getMaxHeight(); }
     Surface at(Point p) {
         auto cp             = chunkOf(p);
         auto [it, inserted] = maps.try_emplace(cp);
@@ -87,7 +92,7 @@ public:
                        && (column[y]->getTypeName() == "minecraft:water"
                            || column[y]->getTypeName() == "minecraft:flowing_water"))
                     --y;
-                if (y < 3 || y + 10 >= height) continue;
+                if (y < 3 || y + 5 >= height) continue;
                 bool solid = true;
                 for (int dy = 0; dy <= 2; ++dy) {
                     auto* block  = column[y - dy];
@@ -100,23 +105,37 @@ public:
     }
 
 private:
+    std::map<std::string_view, BlockPos>                   sizes;
     OverworldGeneratorMultinoise&                          generator;
     BlockSource&                                           region;
     std::unordered_map<ChunkPos, std::array<Surface, 256>> maps;
 };
 
-std::optional<int> lotFloor(Survey& survey, Point p, VillageStyle const& style) {
-    int lo = 10000, hi = -10000;
-    for (int x = -4; x <= 4; x += 2) {
-        for (int z = -4; z <= 4; z += 2) {
-            auto s = survey.at({p.first + x, p.second + z});
+std::optional<int> lotFloor(Survey& survey, Lot const& lot, VillageStyle const& style) {
+    if (!lot.fitsChunk()) return {};
+    int lo = survey.ceiling(), hi = -10000;
+    for (int x = -lot.radiusX(); x <= lot.radiusX(); ++x) {
+        for (int z = -lot.radiusZ(); z <= lot.radiusZ(); ++z) {
+            auto s = survey.at(shift(lot.center, {x, z}, 1));
             if (!s.valid || s.top - s.ground > (&style == &marsh ? 4 : 0)) return {};
             lo = std::min(lo, s.ground);
             hi = std::max(hi, s.top);
         }
     }
     if (hi - lo > (&style == &alpine || &style == &marsh ? 4 : 2)) return {};
-    return hi + (&style == &marsh || &style == &jungle);
+    int floor = hi + (&style == &marsh || &style == &jungle);
+    if (floor + lot.size.y > survey.ceiling()) return {};
+    return floor;
+}
+
+bool vacant(Plan const& plan, Lot const& lot) {
+    for (auto const& other : plan.lots)
+        if (std::abs(other.center.first - lot.center.first) <= lot.radiusX() + other.radiusX() + 1
+            && std::abs(other.center.second - lot.center.second) <= lot.radiusZ() + other.radiusZ() + 1)
+            return false;
+    for (auto const& [p, lane] : plan.lanes)
+        if (lot.contains(p)) return false;
+    return true;
 }
 
 // 从已连通的路口出发。任何一处无法接上，整段撤回，避免留下断桥或悬门。
@@ -134,10 +153,9 @@ bool road(Plan& plan, Survey& survey, Point start, Point dir, int distance, int 
         bool atJunction = i == 1 || plan.lanes.contains(shift(p, dir, -1));
         if (!plan.lots.empty() && plan.lots.front().name == "square") {
             auto const& square = plan.lots.front();
-            int radius = std::max(std::abs(p.first - square.center.first), std::abs(p.second - square.center.second));
-            if (radius <= 4) target = square.floor;
+            if (square.contains(p)) target = square.floor;
             // 广场模板会覆盖边缘的路面，出广场的第一级也要放在模板外。
-            if (radius == 5) atJunction = true;
+            if (square.contains(p, 1)) atJunction = true;
         }
         auto existing = plan.lanes.find(p);
         if (existing != plan.lanes.end()) target = existing->second.y;
@@ -160,6 +178,8 @@ bool road(Plan& plan, Survey& survey, Point start, Point dir, int distance, int 
         int   y = profile[i];
         for (int side = -1; side <= 1; ++side) {
             Point p = shift(shift(start, dir, i), normal(dir), side);
+            for (auto const& lot : plan.lots)
+                if (lot.name != "square" && lot.contains(p)) return false;
             auto  s = survey.at(p);
             if (!s.valid || s.top - s.ground > 4 || s.ground < y - 6 || s.top > y + 2) return false;
             auto existing = plan.lanes.find(p);
@@ -188,18 +208,18 @@ void orientRoadStairs(Plan& plan) {
     }
 }
 
-bool connectLot(Plan& plan, Survey& survey, Point junction, Point dir, int roadY, int doorY) {
-    if (road(plan, survey, junction, dir, 11, roadY, doorY)) return true;
-    if (plan.style != &alpine) return false;
+bool connectLot(Plan& plan, Survey& survey, Point junction, Point dir, int roadY, int doorY, int length) {
+    if (road(plan, survey, junction, dir, length, roadY, doorY)) return true;
+    if (plan.style != &alpine || length < 5) return false;
     // 利用两排宅地之间的六格空带折返，转角放在同一高程的平台上。
     for (int sign : {-1, 1}) {
         Point side    = shift({0, 0}, normal(dir), sign);
         Point corner  = shift(junction, side, 6);
-        Point upper   = shift(corner, dir, 10);
-        Point landing = shift(junction, dir, 10);
+        Point upper   = shift(corner, dir, length - 1);
+        Point landing = shift(junction, dir, length - 1);
         Plan  trial   = plan;
         if (!road(trial, survey, junction, side, 6, roadY)) continue;
-        if (!road(trial, survey, corner, dir, 10, trial.lanes.at(corner).y)) continue;
+        if (!road(trial, survey, corner, dir, length - 1, trial.lanes.at(corner).y)) continue;
         if (!road(trial, survey, upper, {-side.first, -side.second}, 6, trial.lanes.at(upper).y, doorY)) continue;
         if (!road(trial, survey, landing, dir, 1, doorY, doorY)) continue;
         plan.lanes.swap(trial.lanes);
@@ -315,8 +335,27 @@ uint64_t positionSeed(uint64_t seed, int x, int z) {
 }
 
 int cell(int chunk) { return chunk >= 0 ? chunk / 36 : (chunk + 1) / 36 - 1; }
+uint64_t villageRoll(uint64_t seed, int gx, int gz) { return positionSeed(seed ^ 0x56494c4cULL, gx, gz); }
+
+Point homeAnchor(ChunkPos cp, uint64_t roll) {
+    // 后处理可以直接还原入住列，不需要保存整座村的路网或逐格扫描住宅。
+    auto offset = positionSeed(roll, cp.x, cp.z);
+    return {cp.x * 16 + 6 + int(offset % 4), cp.z * 16 + 6 + int((offset >> 8) % 4)};
+}
+
+History historyFor(uint64_t roll, VillageStyle const* style) {
+    int n = int(noise::deriveSeed(roll, 0x48495354) % 100);
+    if (n < 4) return History::Infected;
+    if (n < 9) return History::Abandoned;
+    if (n < 18) return History::Remote;
+    if (n < 30) return History::Prosperous;
+    if (n < 40 && style == &marsh) return History::Flooded;
+    if (n < 40 && style == &alpine) return History::Snowbound;
+    return History::Normal;
+}
+
 Point candidateCenter(int gx, int gz, uint64_t seed) {
-    auto roll = positionSeed(seed ^ 0x56494c4cULL, gx, gz);
+    auto roll = villageRoll(seed, gx, gz);
     return {(gx * 36 + 5 + int(roll % 26)) * 16 + 8, (gz * 36 + 5 + int((roll >> 16) % 26)) * 16 + 8};
 }
 
@@ -335,7 +374,10 @@ Plan newVillage(OverworldGeneratorMultinoise& gen, BlockSource& region, Point ce
     plan.style = candidateStyle(gen, center);
     if (!plan.style) return {};
     Survey survey(gen, region);
-    auto   floor = lotFloor(survey, center, *plan.style);
+    auto squareSize = survey.size(*plan.style, "square");
+    if (!squareSize.x) return {};
+    Lot square{center, 0, {0, -1}, "square", squareSize};
+    auto floor = lotFloor(survey, square, *plan.style);
     if (!floor) return {};
     if (plan.style == &plateau) {
         for (Point d : {
@@ -357,56 +399,137 @@ Plan newVillage(OverworldGeneratorMultinoise& gen, BlockSource& region, Point ce
     auto layout = noise::splitMix64(roll);
     if (layout & 1) axis = {-axis.first, -axis.second};
     Point side = shift({}, normal(axis), layout & 2 ? 1 : -1);
-    plan.lots.push_back({center, *floor, side, "square"});
-    // 主轴正反向、横轴正反向各延伸几段。每段一个区块，房屋中心仍落在区块中心。
-    constexpr int streets[][4] = {
-        {2, 2, 0, 0}, // 长街
-        {2, 1, 1, 0}, // 丁字街
-        {2, 0, 2, 0}, // 折角街
-        {1, 1, 1, 1}, // 十字街
+    square.floor = *floor;
+    square.outward = side;
+    plan.lots.push_back(square);
+    plan.history = historyFor(roll, plan.style);
+
+    // 规模与历史分别抽取。宅地数量不含钟亭，地形不足时可以自然收缩。
+    auto scale = noise::deriveSeed(roll, 4) % 100;
+    bool town = scale == 0;
+    bool farm = scale >= 88;
+    size_t target = town ? 18 + layout % 6 : scale < 10 ? 11 + layout % 4
+                  : scale < 61 ? 7 + layout % 4 : farm ? 3 : 4 + layout % 3;
+    if (plan.history == History::Remote) target = std::min<size_t>(target, 5);
+    if (plan.history == History::Prosperous && !town && !farm) target += 2;
+    auto houses = homes;
+    auto jobs = plan.style->buildings;
+    shuffleBySeed(houses, noise::deriveSeed(roll, 1));
+    shuffleBySeed(jobs, noise::deriveSeed(roll, 2));
+    auto workstation = std::ranges::find_if(jobs, [](auto name) {
+        constexpr std::string_view workplaces[] = {
+            "stoneworks", "weaver", "wayhouse", "smithy", "fishery", "smokehouse", "fletcher", "map_room"
+        };
+        return std::ranges::find(workplaces, name) != std::end(workplaces);
+    });
+    std::iter_swap(jobs.begin(), workstation);
+    std::array<std::string_view, 3> fields{"allotment", "orchard", "pasture"};
+    shuffleBySeed(fields, layout);
+    std::vector<std::string_view> sequence{houses[0], farm ? "allotment" : jobs[0], houses[1]};
+    if (!farm) {
+        if (target >= 11 || plan.history == History::Prosperous) sequence.push_back("hall");
+        sequence.insert(sequence.end(), {jobs[1], houses[2], fields[0], jobs[2], houses[3], "barn"});
+        if (target >= 11) sequence.push_back("chapel");
+        sequence.insert(sequence.end(), {houses[4], fields[1], jobs[3], houses[5], fields[2]});
+    }
+    while (sequence.size() < target) sequence.push_back(houses[sequence.size() % houses.size()]);
+
+    Point back{-axis.first, -axis.second}, otherSide{-side.first, -side.second};
+    std::array<Point, 4> directions{axis, back, side, otherSide};
+    auto near = [&](Point p) {
+        auto c = chunkOf(center), q = chunkOf(p);
+        return std::max(std::abs(c.x - q.x), std::abs(c.z - q.z)) <= villageRadius;
     };
-    auto const& lengths = streets[(layout >> 2) % 4];
-    std::array<Point, 4> directions{axis, Point{-axis.first, -axis.second}, side, Point{-side.first, -side.second}};
     auto addLot = [&](Plan& branch, Point junction) {
         auto choices = directions;
-        shuffleBySeed(choices, positionSeed(roll, junction.first, junction.second));
+        size_t index = branch.lots.size() - 1;
+        auto salt = positionSeed(layout + index, junction.first, junction.second);
+        shuffleBySeed(choices, salt);
         int junctionY = junction == center ? *floor : branch.lanes.at(junction).y;
-        for (Point dir : choices) {
-            Point p = shift(junction, dir, 16);
-            if (std::abs(p.first - center.first) > 32 || std::abs(p.second - center.second) > 32) continue;
-            if (branch.lanes.contains(p) || std::ranges::find(branch.lots, p, &Lot::center) != branch.lots.end())
-                continue;
-            auto y = lotFloor(survey, p, *branch.style);
-            if (!y || !connectLot(branch, survey, junction, dir, junctionY, *y)) continue;
-            branch.lots.push_back({p, *y, {-dir.first, -dir.second}, {}});
-            return true;
+        // 优先用选中的建筑。大建筑放不下时换小屋，第二处宅地保留工作站。
+        auto fallback = index == 1 ? jobs[0] : std::string_view("cabin");
+        for (auto name : {sequence[index], fallback}) {
+            auto size = survey.size(*plan.style, name);
+            if (!size.x) return false;
+            for (Point dir : choices) {
+                auto q = chunkOf(shift(junction, dir, 16));
+                Point p = homeAnchor(q, roll);
+                if (std::ranges::find(homes, name) == homes.end()) {
+                    int rx = (dir.first ? size.z : size.x) / 2, rz = (dir.first ? size.x : size.z) / 2;
+                    p = {q.x * 16 + rx + int(salt % (16 - 2 * rx)),
+                         q.z * 16 + rz + int((salt >> 8) % (16 - 2 * rz))};
+                }
+                Lot lot{p, 0, {-dir.first, -dir.second}, name, size};
+                if (!near(p) || !vacant(branch, lot)) continue;
+                auto y = lotFloor(survey, lot, *plan.style);
+                if (!y) continue;
+                // 将门前支路投影回主街，错开的部分在路口转弯。
+                int reach = std::abs(dir.first ? p.first - junction.first : p.second - junction.second);
+                Point turn = shift(p, dir, -reach);
+                int jog = std::abs(turn.first - junction.first) + std::abs(turn.second - junction.second);
+                int length = reach - size.z / 2 - 1;
+                if (length < 2) continue;
+                Plan trial = branch;
+                int roadY = junctionY;
+                if (jog) {
+                    Point lateral{(turn.first - junction.first) / jog, (turn.second - junction.second) / jog};
+                    if (!road(trial, survey, junction, lateral, jog, junctionY)) continue;
+                    roadY = trial.lanes.at(turn).y;
+                }
+                lot.floor = *y;
+                trial.lots.push_back(lot);
+                if (!connectLot(trial, survey, turn, dir, roadY, *y, length)) continue;
+                branch = std::move(trial);
+                return true;
+            }
+            if (name == fallback) break;
         }
         return false;
     };
 
-    // 先给每条街的末端留一栋房。末端无地可建时缩短街道，不留下断头路。
+    // 每个路口可继续顺坡延伸或转弯。只有末端能接上房屋时才保留新街段。
+    struct Street { Point from, dir; };
+    std::vector<Street> frontier{{center, axis}, {center, (layout & 4) ? back : side}};
+    // 有的村落只沿山谷或河岸展开。余下方向仍可作为短入户路。
+    if ((layout & 8) || town) frontier.push_back({center, (layout & 4) ? side : back});
+    if ((layout & 16) && target >= 11) frontier.push_back({center, otherSide});
     std::vector<Point> junctions{center};
-    for (size_t i = 0; i < directions.size(); ++i) {
-        Point d = directions[i];
-        for (int steps = lengths[i]; steps > 0; --steps) {
-            Plan branch = plan;
-            if (!road(branch, survey, center, d, steps * 16, *floor)) continue;
-            if (!addLot(branch, shift(center, d, steps * 16))) continue;
-            plan = std::move(branch);
-            for (int n = 1; n <= steps; ++n) junctions.push_back(shift(center, d, n * 16));
-            break;
-        }
+    size_t spread = farm ? 0 : target / 2 + layout % 3;
+    for (size_t i = 0; i < frontier.size() && junctions.size() <= spread && plan.lots.size() <= target; ++i) {
+        auto [from, d] = frontier[i];
+        auto salt = positionSeed(layout + i, from.first, from.second);
+        auto q = chunkOf(shift(from, d, 16));
+        int along = (d.first ? q.x : q.z) * 16 + 5 + int(salt % 6);
+        int length = std::abs(along - (d.first ? from.first : from.second));
+        Point end = shift(from, d, length);
+        if (!near(end) || plan.lanes.contains(end)) continue;
+        int startY = from == center ? *floor : plan.lanes.at(from).y;
+        Plan trial = plan;
+        if (!road(trial, survey, from, d, length, startY) || !addLot(trial, end)) continue;
+        plan = std::move(trial);
+        junctions.push_back(end);
+        Point cross = normal(d);
+        std::array<Point, 3> next{d, cross, Point{-cross.first, -cross.second}};
+        shuffleBySeed(next, salt);
+        std::stable_sort(next.begin(), next.end(), [&](Point a, Point b) {
+            auto slope = [&](Point dir) {
+                auto s = survey.at(shift(end, dir, 16));
+                return s.valid ? std::abs(s.top - plan.lanes.at(end).y) : 10000;
+            };
+            return slope(a) < slope(b);
+        });
+        for (auto dir : next) frontier.push_back({end, dir});
+        if ((salt & 3) == 0 && plan.lots.size() <= target) addLot(plan, end);
     }
-    size_t targetLots = plan.style == &alpine ? 6 + roll % 3 : 7 + roll % 4;
     shuffleBySeed(junctions, layout);
     size_t previous;
     do {
         previous = plan.lots.size();
         for (Point junction : junctions) {
-            if (plan.lots.size() >= targetLots) break;
+            if (plan.lots.size() > target) break;
             addLot(plan, junction);
         }
-    } while (plan.lots.size() < targetLots && plan.lots.size() > previous);
+    } while (plan.lots.size() <= target && plan.lots.size() > previous);
     if (plan.lots.size() < 4) return {};
     if (plan.style == &marsh) {
         bool shore = false, water = false;
@@ -416,25 +539,6 @@ Plan newVillage(OverworldGeneratorMultinoise& gen, BlockSource& region, Point ce
         }
         if (!shore || !water) return {};
     }
-    // 按实际落地的宅地配房。至少两栋住宅、一处有工作站的建筑，特色建筑每村至多一栋。
-    auto houses = homes;
-    auto buildings = plan.style->buildings;
-    shuffleBySeed(houses, noise::deriveSeed(roll, 1));
-    shuffleBySeed(buildings, noise::deriveSeed(roll, 2));
-    auto workstation = std::ranges::find_if(buildings, [&](auto name) {
-        constexpr std::string_view workplaces[] = {
-            "stoneworks", "weaver", "wayhouse", "smithy", "fishery", "smokehouse", "fletcher", "map_room",
-            "bakery", "woodworks", "hunters_lodge", "warmhouse", "repair_shop"
-        };
-        return std::ranges::find(workplaces, name) != std::end(workplaces);
-    });
-    std::iter_swap(buildings.begin(), workstation);
-    size_t count = plan.lots.size() - 1;
-    size_t jobs = count / 2;
-    for (size_t i = 0; i < count; ++i)
-        plan.lots[i + 1].name = i < jobs ? buildings[i] : houses[(i - jobs) % houses.size()];
-    auto lots = std::span{plan.lots}.subspan(1);
-    shuffleBySeed(lots, noise::deriveSeed(roll, 3));
     orientRoadStairs(plan);
     return plan;
 }
@@ -540,45 +644,46 @@ Plan extendVillage(
     Survey survey(gen, region);
     auto   grades = streetGrades(village, survey, plan);
     int    limit  = std::min(3, 1 + int(village.pieces.size()) / 16);
-    auto   buildings = plan.style->buildings;
+    std::vector<std::string_view> buildings(plan.style->buildings.begin(), plan.style->buildings.end());
+    buildings.push_back("barn");
     shuffleBySeed(buildings, roll);
     for (size_t i = 0; i < village.pieces.size() && int(plan.lots.size()) < limit; ++i) {
         auto const& piece = village.pieces[(i + roll % village.pieces.size()) % village.pieces.size()];
+        if (piece.sockets.empty()) continue;
+        // 大谷仓不适合这条街时，后面的街段仍有机会使用小模板。
+        auto first = buildings.begin() + plan.lots.size();
+        std::rotate(first, first + 1, buildings.end());
         for (auto const& [edge, d] : piece.sockets) {
-            // 建筑保持在同一区块内。短入户路可以跨界，分别由两边生成。
-            int   reach = 0;
-            Point p{};
-            for (int n = 7; n <= 24; ++n) {
-                p = shift(edge, d, n);
-                if (!overlaps(p, 4, piece.bounds)
-                    && chunkOf({p.first - 4, p.second - 4}) == chunkOf({p.first + 4, p.second + 4})) {
-                    reach = n;
-                    break;
-                }
+            auto grade = grades.find(edge);
+            if (grade == grades.end()) continue;
+            auto name = buildings[plan.lots.size()];
+            auto size = survey.size(*plan.style, name);
+            if (!size.x) continue;
+            Lot lot{{}, 0, {-d.first, -d.second}, name, size};
+            auto touches = [&](BoundingBox const& box, int margin) {
+                auto [x, z] = lot.center;
+                return x + lot.radiusX() + margin >= box.min.x && x - lot.radiusX() - margin <= box.max.x
+                    && z + lot.radiusZ() + margin >= box.min.z && z - lot.radiusZ() - margin <= box.max.z;
+            };
+            int reach = size.z / 2 + 3;
+            for (; reach <= 24; ++reach) {
+                lot.center = shift(edge, d, reach);
+                if (lot.fitsChunk() && !touches(piece.bounds, 0)) break;
             }
-            if (!reach) continue;
+            if (reach > 24 || !vacant(plan, lot)) continue;
+            int length = reach - size.z / 2 - 1;
             bool blocked = false;
             for (auto const& neighbor : village.pieces) {
                 if (&piece == &neighbor) continue;
-                blocked |= overlaps(p, 5, neighbor.bounds);
-                for (int n = 1; !blocked && n < reach - 4; ++n)
+                blocked |= touches(neighbor.bounds, 1);
+                for (int n = 1; !blocked && n <= length; ++n)
                     blocked |= overlaps(shift(edge, d, n), 1, neighbor.bounds);
             }
-            for (auto const& lot : plan.lots)
-                blocked |= std::abs(p.first - lot.center.first) <= 9 && std::abs(p.second - lot.center.second) <= 9;
-            for (auto const& [point, lane] : plan.lanes)
-                blocked |= std::abs(p.first - point.first) <= 4 && std::abs(p.second - point.second) <= 4;
             if (blocked) continue;
-            auto floor = lotFloor(survey, p, *plan.style);
-            auto grade = grades.find(edge);
-            if (!floor || grade == grades.end()) continue;
-            if (!road(plan, survey, edge, d, reach - 5, grade->second, *floor)) continue;
-            plan.lots.push_back({
-                p,
-                *floor,
-                {-d.first, -d.second},
-                buildings[plan.lots.size()]
-            });
+            auto floor = lotFloor(survey, lot, *plan.style);
+            if (!floor || !road(plan, survey, edge, d, length, grade->second, *floor)) continue;
+            lot.floor = *floor;
+            plan.lots.push_back(lot);
             break;
         }
     }

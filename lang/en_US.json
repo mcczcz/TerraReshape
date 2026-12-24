@@ -3,7 +3,7 @@
     "mod.enabled": "Mod enabled",
     "config.adjusted": "Setting {} is out of range ({}). Effective value is {}.",
     "config.preset_applied": "Saved preset {}. Terrain changes apply to new chunks.",
-    "villages.invalid_template": "Missing or invalid village template terrareshape:village/{}/{} ({}x{}x{}, expected 9x9x9). Layouts using it will be skipped.",
+    "villages.invalid_template": "Missing or invalid village template terrareshape:village/{}/{} ({}x{}x{}, expected odd width and depth of 3-15 and height of 3-384). Layouts using it will be skipped.",
     "status.hooks": "BiomeHooks={} CustomBiomes={}/{} Water={} Surface={} DecorationAndVillages={} Trees={} Residents={} Strongholds={} VillageTemplates={}/{} EndIslands={} EndLayers={}",
     "status.settings": "Settings (subject to global and dimension switches) Rivers={} Lakes={} Villages={} Strongholds={} Volumetric={} EndIslands={} EndLayers={}",
     "resource_pack.ready": "Resource pack ready for joining players: {}",

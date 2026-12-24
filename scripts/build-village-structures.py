@@ -4,9 +4,12 @@ from pathlib import Path
 from nbtlib import Byte, Compound, File, Int, List, String
 
 OUTPUT = Path(__file__).resolve().parents[1] / "packs/TerraReshape_BP/structures/terrareshape/village"
-# All entrances face north. The lane joins (4, 0, 0); the floor is at y=0.
-SIZE = 9
-HEIGHT = 9
+# North entrance at (width // 2, 0, 0). Dimensions are X, Y, Z.
+SIZES = {
+    "cabin": (7, 8, 7), "family_house": (11, 10, 13),
+    "barn": (13, 11, 11), "hall": (15, 13, 13), "chapel": (9, 15, 13),
+    "allotment": (11, 6, 9), "orchard": (13, 8, 13), "pasture": (13, 6, 11),
+}
 PALETTES = {
     "plateau": ("acacia", "hardened_clay", "smooth_sandstone", "orange_wool"),
     "alpine": ("spruce", "stone_bricks", "cobblestone", "green_wool"),
@@ -47,6 +50,8 @@ BED_COLORS = {
 
 def block_states(name):
     states = {}
+    if name == "oak_leaves":
+        states.update(persistent_bit=Byte(1), update_bit=Byte(0))
     if name.endswith(("_log", "_wood")) or name == "hay_block":
         states["pillar_axis"] = String("y")
     if name == "hay_block":
@@ -73,20 +78,21 @@ def block_states(name):
 class Blueprint:
     def __init__(self, style, name):
         self.style = style
-        self.bed_colors = iter(BED_COLORS.get(style, {}).get(name, ()))
+        self.width, self.height, self.depth = SIZES.get(name, (9, 9, 9))
+        self.bed_colors = iter(BED_COLORS.get(style, {}).get(name, {"cabin": ("white",), "family_house": ("red", "blue", "yellow")}.get(name, ())))
         wood, self.wall, self.base, self.cloth = PALETTES[style]
         self.plank, self.post, self.fence = wood + "_planks", wood + "_log", wood + "_fence"
         self.palette = []
-        self.blocks = [-1] * (SIZE * HEIGHT * SIZE)
+        self.blocks = [-1] * (self.width * self.height * self.depth)
         self.actors = {}
 
     def put(self, x, y, z, name, **states):
-        assert 0 <= x < SIZE and 0 <= y < HEIGHT and 0 <= z < SIZE
+        assert 0 <= x < self.width and 0 <= y < self.height and 0 <= z < self.depth
         entry = Compound({"name": String("minecraft:" + name), "states": Compound(block_states(name) | states),
                           "version": Int(18168865)})
         if entry not in self.palette:
             self.palette.append(entry)
-        self.blocks[(x * HEIGHT + y) * SIZE + z] = self.palette.index(entry)
+        self.blocks[(x * self.height + y) * self.depth + z] = self.palette.index(entry)
 
     def fill(self, x1, y1, z1, x2, y2, z2, name):
         for x in range(x1, x2 + 1):
@@ -102,7 +108,7 @@ class Blueprint:
         color = DYES.index(next(self.bed_colors))
         for dz, head in [(0, 0), (1, 1)]:
             self.put(x, 1, z + dz, "bed", direction=Int(0), head_piece_bit=Byte(head), occupied_bit=Byte(0))
-            index = (x * HEIGHT + 1) * SIZE + z + dz
+            index = (x * self.height + 1) * self.depth + z + dz
             self.actors[str(index)] = Compound({"block_entity_data": Compound({
                 "id": String("Bed"), "color": Byte(color), "x": Int(x), "y": Int(1), "z": Int(z + dz),
                 "isMovable": Byte(1),
@@ -115,7 +121,7 @@ class Blueprint:
     def door(self, front):
         door = "wooden_door" if self.style == "plains" else PALETTES[self.style][0] + "_door"
         for y in (1, 2):
-            self.put(4, y, front, door, **{"minecraft:cardinal_direction": String("north"),
+            self.put(self.width // 2, y, front, door, **{"minecraft:cardinal_direction": String("north"),
                      "upper_block_bit": Byte(y == 2), "open_bit": Byte(0), "door_hinge_bit": Byte(0)})
 
     def cottage(self, wide=False):
@@ -189,11 +195,121 @@ class Blueprint:
         self.put(7, 1, 2, "decorated_pot")
         self.fill(1, 1, 5, 1, 1, 6, self.post)
 
+    def gable(self, left, front, right, back, y):
+        # Open attic enclosed by stepped gables, ridge runs along Z.
+        while left <= right:
+            for x in (left, right):
+                self.fill(x, y, front, x, y, back, self.plank)
+            if right - left >= 2:
+                for z in (front + 1, back - 1):
+                    self.fill(left + 1, y, z, right - 1, y, z, self.wall)
+            left, right, y = left + 1, right - 1, y + 1
+
+    def lodge(self, name):
+        mid, end, rear = self.width // 2, self.width - 2, self.depth - 2
+        front = 1 if name == "cabin" else 2
+        eaves = 5 if name in ("hall", "chapel") else 4
+        for z in (front, rear):
+            self.fill(1, 1, z, end, eaves - 1, z, self.wall)
+        for x in (1, end):
+            self.fill(x, 1, front, x, eaves - 1, rear, self.wall)
+            for z in range(front + 2, rear, 3):
+                self.fill(x, 2, z, x, eaves - 2, z, "glass_pane")
+            self.posts([(x, front), (x, rear)], eaves - 1)
+        self.door(front)
+        for x in (mid - 1, mid + 1):
+            self.put(x, 2, front, "glass_pane")
+        self.gable(0, front - 1, end + 1, rear + 1, eaves)
+        self.fill(1, eaves, front, end, eaves, rear, self.plank)
+        self.put(mid, eaves - 1, front + 1, "lantern", hanging=Byte(1))
+        if name == "cabin":
+            self.bed(mid - 1, 3)
+            self.put(4, 1, 4, "crafting_table")
+        elif name == "family_house":
+            self.bed(mid - 1, 6)
+            self.bed(2, 9)
+            self.bed(8, 9)
+            self.fill(2, 1, 8, 4, 3, 8, self.wall)
+            self.fill(6, 1, 8, 8, 3, 8, self.wall)
+            self.fill(2, 1, 4, 2, 1, 6, self.plank)
+            self.put(8, 1, 4, "furnace")
+            self.fill(8, 2, 4, 8, 7, 4, "brick_block")
+            self.pavilion(3, 0, 7, 2, self.plank, 3)
+            self.put(mid, 3, 9, "lantern", hanging=Byte(1))
+        elif name == "barn":
+            self.fill(mid - 1, 1, front, mid + 1, 3, front, "air")
+            for x in (2, end - 3):
+                self.fill(x, 1, 5, x + 2, 2, rear - 1, "hay_block")
+                self.fill(x, 3, 7, x + 1, 3, rear - 1, "hay_block")
+            self.put(3, 1, 3, "composter")
+            self.put(end - 1, 1, 3, "cauldron")
+        elif name == "chapel":
+            for z in (5, 7):
+                for x in (2, 5):
+                    self.fill(x, 1, z, x + 1, 1, z, self.plank)
+            self.put(mid, 1, 9, "lectern")
+            self.fill(3, 2, rear, 5, 3, rear, "glass")
+            self.pavilion(2, 0, 6, 3, self.base, 9)
+            self.fill(3, 5, 0, 5, 8, 3, self.wall)
+            self.fill(3, 6, 0, 5, 7, 0, "glass_pane")
+            for x in (3, 5):
+                for z in (0, 2):
+                    self.fill(x, 10, z, x, 11, z, self.post)
+            self.put(4, 11, 1, "lantern", hanging=Byte(1))
+            self.fill(2, 12, 0, 6, 12, 3, self.plank)
+            self.fill(3, 13, 0, 5, 13, 2, self.plank)
+            self.put(4, 14, 1, self.post)
+        else:
+            self.fill(mid - 1, 1, front, mid + 1, 3, front, "air")
+            self.pavilion(3, 0, end - 2, 2, self.base, 4)
+            for x in (3, end - 2):
+                self.posts([(x, 4), (x, 9)], 4)
+                self.fill(x, 1, 5, x, 1, 8, self.plank)
+                self.fill(x, 3, 4, x, 3, 4, self.cloth)
+                self.put(x, 3, 8, "lantern", hanging=Byte(1))
+            self.fill(6, 1, 6, 8, 1, 7, self.plank)
+            self.put(7, 1, 10, "lectern")
+            self.fill(5, 1, rear, 9, 2, rear, "bookshelf")
+
+    def garden(self, name):
+        mid, end, rear = self.width // 2, self.width - 1, self.depth - 1
+        self.fill(1, 0, 1, end - 1, 0, rear - 1, "grass_block")
+        self.fill(mid, 0, 0, mid, 0, rear, self.plank)
+        for x in (0, end):
+            self.fill(x, 1, 0, x, 1, rear, self.fence)
+        for z in (0, rear):
+            self.fill(1, 1, z, end - 1, 1, z, self.fence)
+        self.put(mid, 1, 0, PALETTES[self.style][0] + "_fence_gate")
+        if name == "allotment":
+            for x in range(1, end):
+                if x == mid:
+                    continue
+                for z in range(2, rear - 1):
+                    if x in (3, end - 3):
+                        self.put(x, 0, z, "water")
+                    else:
+                        self.put(x, 0, z, "farmland", moisturized_amount=Int(7))
+                        self.put(x, 1, z, "carrots" if x < mid else "beetroot", growth=Int(2 + (x + z) % 6))
+            self.put(1, 1, 1, "composter")
+            self.pavilion(7, 0, 9, 1, self.cloth, 4)
+        elif name == "orchard":
+            for x in (3, 9):
+                for z in (3, 9):
+                    self.fill(x - 2, 3, z - 2, x + 2, 4, z + 2, "oak_leaves")
+                    self.fill(x - 1, 5, z - 1, x + 1, 5, z + 1, "oak_leaves")
+                    self.fill(x, 1, z, x, 4, z, "oak_log")
+            self.put(1, 1, 6, "composter")
+            self.fill(11, 1, 5, 11, 1, 7, self.plank)
+        else:
+            self.pavilion(1, 6, 6, 9, self.plank, 4)
+            self.fill(2, 1, 8, 4, 1, 8, "hay_block")
+            self.put(10, 1, 3, "cauldron")
+
     def save(self, name):
         path = OUTPUT / self.style / (name + ".mcstructure")
         path.parent.mkdir(parents=True, exist_ok=True)
         layer = List[Int](self.blocks)
-        data = {"format_version": Int(1), "size": List[Int]([SIZE, HEIGHT, SIZE]),
+        data = {"format_version": Int(1), "size": List[Int]([self.width, self.height, self.depth]),
                 "structure_world_origin": List[Int]([0, 0, 0]), "structure": Compound({
                     "block_indices": List[List[Int]]([layer, List[Int]([-1] * len(layer))]),
                     "entities": List[Compound]([]), "palette": Compound({"default": Compound({
@@ -206,10 +322,14 @@ class Blueprint:
 def make(style, name):
     b = Blueprint(style, name)
     wet = style in {"marsh", "jungle"}
-    b.fill(0, 0, 0, 8, 0, 8, b.plank if wet else b.base)
+    b.fill(0, 0, 0, b.width - 1, 0, b.depth - 1, b.plank if wet else b.base)
     # Explicit air gives each interior, door and roof clearance in wooded terrain.
-    b.fill(0, 1, 0, 8, 8, 8, "air")
-    if name == "square":
+    b.fill(0, 1, 0, b.width - 1, b.height - 1, b.depth - 1, "air")
+    if name in ("pasture", "orchard", "allotment"):
+        b.garden(name)
+    elif name in SIZES:
+        b.lodge(name)
+    elif name == "square":
         b.pavilion(1, 1, 3, 4, b.plank)
         b.put(2, 1, 2, b.base)
         b.put(2, 2, 2, "bell", attachment=String("standing"), direction=Int(0), toggle_bit=Byte(0))
@@ -459,7 +579,7 @@ if __name__ == "__main__":
                 "marsh": ("fishery", "boat_shed", "net_loft", "smokehouse"),
                 "jungle": ("fletcher", "map_room", "cocoa_garden", "seed_nursery")}
     for style, unique in villages.items():
-        for name in ("square", "house", "longhouse", "veranda", "tower_house", *unique):
+        for name in ("square", "house", "longhouse", "veranda", "tower_house", *unique, *SIZES):
             make(style, name)
     extensions = {"plains": ("bakery", "market", "kitchen_garden", "windmill"),
                   "desert": ("courtyard", "caravan_stop", "pottery_kiln", "rug_stall"),
@@ -467,5 +587,5 @@ if __name__ == "__main__":
                   "taiga": ("woodworks", "hunters_lodge", "sawmill", "smokehouse"),
                   "snowy": ("warmhouse", "winter_store", "repair_shop", "greenhouse")}
     for style, names in extensions.items():
-        for name in names:
+        for name in (*names, "barn"):
             make(style, name)

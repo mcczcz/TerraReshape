@@ -3,7 +3,7 @@
     "mod.enabled": "模组已启用",
     "config.adjusted": "配置项 {} 的值 {} 超出范围，本次生效值为 {}。",
     "config.preset_applied": "已保存预设 {}，地形参数应用于新区块。",
-    "villages.invalid_template": "村庄模板 terrareshape:village/{}/{} 缺失或尺寸错误，读到 {}×{}×{}，需要 9×9×9。将跳过使用该模板的布局。",
+    "villages.invalid_template": "村庄模板 terrareshape:village/{}/{} 缺失或尺寸错误，读到 {}×{}×{}，宽、深应为 3–15 的奇数，高度为 3–384。将跳过使用该模板的布局。",
     "status.hooks": "群系 Hook={} 自定义群系={}/{} 填水={} 地表={} 装饰与村庄放置={} 树木={} 村庄居民={} 要塞={} 村庄模板={}/{} 末地外岛={} 末地浮岛={}",
     "status.settings": "分项配置（受总开关与维度开关限制） 河网={} 湖泊={} 村庄={} 要塞={} 三维地形={} 末地外岛={} 末地浮岛={}",
     "resource_pack.ready": "进服资源包已就绪：{}",
