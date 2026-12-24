@@ -99,6 +99,11 @@ float GeologicCaves::opening(float y) const noexcept {
     return result;
 }
 
+namespace {
+void sampleExpedition(GeologicCaves& out, std::shared_ptr<Config const> const& cfg, int x, int z,
+                      uint64_t seed, OverworldNoises3d const& noises, BiomeTerrain const& terrain);
+}
+
 GeologicCaves GeologicCaves::sample(
     std::shared_ptr<Config const> const& config, int x, int z, uint64_t seed, OverworldNoises3d const& noises
 ) noexcept {
@@ -178,6 +183,7 @@ GeologicCaves GeologicCaves::sample(
                 shelf * ribbon(field(112, 0xCAFE30Au), 0.14f * tube));
         }
     }
+    if (cfg.expeditions && hall > 0) sampleExpedition(result, config, x, z, seed, noises, t);
     return result;
 }
 
@@ -238,6 +244,155 @@ CaveNetwork sampleNetwork(int x, int z, uint64_t seed, float strength, float reg
     float const radius = 0.40f + 0.55f * strength + 0.35f * region;
     float const shaft = 1.0f - noise::smoothstep(radius - 0.25f, radius + 0.25f, overlap);
     return {upper, lower, shaft};
+}
+
+// 每个 384 格区域的中央 128 格格子可能有原生天坑或山腰侧洞。优先借用它作为入口。
+struct Expedition {
+    int x{}, z{}, dx{}, dz{};
+    CaveLayer kind{CaveLayer::Count};
+    float upper{}, lower{}, mouthY{}, endU{}, endV{}, endY{};
+    bool breach{};
+};
+
+Expedition planExpedition(std::shared_ptr<Config const> const& config, int cx, int cz, uint64_t seed,
+                          OverworldNoises3d const& noises) {
+    auto const& cfg = config->caves;
+    auto const h = noise::cellHash2D(cx, cz, seed ^ 0xCAFE401u);
+    int const mx = cx * 384 + 192, mz = cz * 384 + 192;
+    auto const breach = BreachSite::sample(config, mx, mz, seed, noises);
+    if (!breach && noise::hashToUnit(h) > std::min(0.78f, cfg.cavernStrength * 1.35f)) return {};
+    Expedition site;
+    site.x = breach ? breach->x : mx + 4 * (int(noise::rehash(h, 1) % 11) - 5);
+    site.z = breach ? breach->z : mz + 4 * (int(noise::rehash(h, 2) % 11) - 5);
+    auto const center = probeBiomeTerrain(config, site.x / 4, site.z / 4, seed, noises);
+    float const ground = 128 * (1 + center.offset);
+    if (ground < 68 || center.waterY || center.lakeShore || center.river > 0.28f) return {};
+    auto const climate = withMountainRain(sampleProvinceClimate(noises, seed, site.x, site.z), center.rain);
+    site.kind = center.karst > 0.3f || climate.wet > 0.56f ? CaveLayer::HangingGarden
+              : center.mountain > 0.25f || center.volcanic > 0.24f || h % 3 == 0 ? CaveLayer::RiftBridge
+              : CaveLayer::PillarHall;
+    site.upper = std::min(22.0f, ground - cfg.surfaceShellBlocks - 28);
+    site.lower = std::max(-25.0f, float(cfg.bedrockFloorY + 19));
+    if (site.upper < site.lower + 24) return {};
+
+    // 在四个朝向中选择较低的干燥坡脚。高山上没有合适出口时保留完全地下的洞区。
+    int const first = noise::rehash(h, 3) % 4;
+    constexpr int dirs[][2] = {{1,0},{0,1},{-1,0},{0,-1}};
+    site.dx = dirs[first][0];
+    site.dz = dirs[first][1];
+    if (breach && breach->hallY < site.upper + 110) {
+        site.breach = true;
+        site.mouthY = breach->hallY;
+    } else {
+        for (int n = 0; n < 4; ++n) {
+            auto const& d = dirs[(first + n) % 4];
+            int const qx = site.x / 4 - d[0] * 30, qz = site.z / 4 - d[1] * 30;
+            auto const t = probeBiomeTerrain(config, qx, qz, seed, noises);
+            float const y = 128 * (1 + t.offset);
+            if (y < 71 || y > 105 || t.waterY || t.lakeShore || t.river > 0.08f || t.pass > 0.25f
+                || t.wonder != NaturalWonder::None || (site.mouthY && y >= site.mouthY)) continue;
+            site.dx = d[0];
+            site.dz = d[1];
+            site.mouthY = y;
+        }
+    }
+    // 下层尽端寻找真实的深层洞网中心线，找不到时以盲厅收尾。
+    if (cfg.networkStrength > 0) {
+        auto const key = noise::deriveSeed(seed, 0xCAFE107ull) ^ 0x78u;
+        float best = 0.88f;
+        for (int u = 76; u <= 132; u += 8) {
+            for (int v = -48; v <= 48; v += 12) {
+                auto const pass = samplePassage(site.x + site.dx*u - site.dz*v, site.z + site.dz*u + site.dx*v,
+                                                key, -25, 148, cfg.networkStrength, 0);
+                float const score = pass.lateral + 0.004f * std::abs(v);
+                if (score >= best || pass.centerY < cfg.bedrockFloorY + 12) continue;
+                best = score;
+                site.endU = float(u);
+                site.endV = float(v);
+                site.endY = pass.centerY;
+            }
+        }
+    }
+    return site;
+}
+
+void sampleExpedition(GeologicCaves& out, std::shared_ptr<Config const> const& cfg, int x, int z,
+                      uint64_t seed, OverworldNoises3d const& noises, BiomeTerrain const& terrain) {
+    int const cx = int(std::floor(x / 384.0)), cz = int(std::floor(z / 384.0));
+    struct Cache {
+        std::shared_ptr<Config const> config;
+        OverworldNoises3d const* noises{};
+        uint64_t seed{};
+        int x{}, z{};
+        Expedition site{};
+    };
+    thread_local std::array<Cache, 16> slots{};
+    auto& cache = slots[(unsigned(cx) & 3) * 4 + (unsigned(cz) & 3)];
+    if (cache.config != cfg || cache.noises != &noises || cache.seed != seed || cache.x != cx || cache.z != cz)
+        cache = {cfg, &noises, seed, cx, cz, planExpedition(cfg, cx, cz, seed, noises)};
+    auto const& site = cache.site;
+    if (site.kind == CaveLayer::Count) return;
+    float const u = float((x - site.x) * site.dx + (z - site.z) * site.dz);
+    float const v = float((z - site.z) * site.dx - (x - site.x) * site.dz);
+    if (std::abs(u) > 152 || std::abs(v) > 90) return;
+    float const bend = noise::perlin2D(x / 48.0, z / 48.0, seed ^ 0xCAFE402u);
+    float const scale = std::clamp(std::sqrt(cfg->caves.cavernStrength / 0.35f), 0.45f, 1.3f);
+    auto add = [&](CaveLayer kind, float y, float radius, float cover) {
+        auto& layer = out.layers[size_t(kind)];
+        if (cover <= layer.weight) return;
+        layer = {y, radius, cover};
+        out.top = std::max(out.top, y + 1.22f * radius);
+    };
+    float const across = v + 12 * bend;
+    float const r = std::hypot(u / 76, across / 42) + 0.12f * bend;
+    float const roof = std::sqrt(std::max(0.0f, 1 - r * r));
+    float const cover = 1 - noise::smoothstep(0.80f, 1.04f, r);
+    if (cover > 0) {
+        float height = 9 + 16 * roof * scale;
+        float keep = 1;
+        if (site.kind == CaveLayer::PillarHall) {
+            float const rock = noise::worley2D(x / 31.0, z / 31.0, seed ^ 0xCAFE403u).f1;
+            keep = noise::smoothstep(0.12f, 0.27f, rock + 0.06f * bend);
+        } else if (site.kind == CaveLayer::HangingGarden) {
+            height -= 7 * noise::smoothstep(0.38f, 0.62f, r);
+        }
+        add(site.kind, site.upper + 5 * bend, height, cover * keep);
+    }
+    if (cfg->caves.networkStrength <= 0) return;
+    float const lower = site.lower + 4 * bend;
+    float const cut = std::hypot((u - 9) / 72, across / 18);
+    add(CaveLayer::DeepGallery, lower, 10 + 3 * scale, 1 - noise::smoothstep(0.70f, 1.1f, cut));
+    if (site.kind == CaveLayer::RiftBridge) {
+        // 中间保留一道横跨深谷的岩梁，岩梁两侧打通上下两层。
+        float const gap = noise::smoothstep(4, 13, std::abs(u + bend * 8));
+        add(CaveLayer::Fault, (site.upper + lower) / 2, 29, gap * (1 - noise::smoothstep(0.48f, 0.89f, cut)));
+    }
+    auto path = [&](CaveLayer kind, float ax, float az, float ay, float bx, float bz, float by, float width) {
+        float const dx = bx - ax, dz = bz - az;
+        float const t = noise::clamp01(((u - ax)*dx + (v - az)*dz) / (dx*dx + dz*dz));
+        float const d = std::hypot(u - ax - t*dx, v - az - t*dz) + 2 * bend;
+        add(kind, noise::lerp(ay, by, t), 9.5f, 1 - noise::smoothstep(width * 0.55f, width * 1.35f, d));
+    };
+    // 沿洞厅外壁盘降，绕开中部的悬崖。
+    float const mid = (site.upper + site.lower) * 0.5f;
+    path(CaveLayer::Ramp, -52, 0, site.upper, -38, 39, site.upper - 9, 10);
+    path(CaveLayer::Ramp, -38, 39, site.upper - 9, 22, 44, mid - 5, 10);
+    path(CaveLayer::Ramp, 22, 44, mid - 5, 55, 0, site.lower, 10);
+    if (site.endU) path(CaveLayer::Ramp, 55, 0, site.lower, site.endU, site.endV, site.endY, 9);
+    if (!site.mouthY) return;
+    float const y = site.mouthY;
+    if (site.breach) {
+        path(CaveLayer::Mouth, 0, 0, y, -30, -51, noise::lerp(y, site.upper, 0.36f), 10);
+        path(CaveLayer::Mouth, -30, -51, noise::lerp(y, site.upper, 0.36f), -83, -41,
+             noise::lerp(y, site.upper, 0.68f), 10);
+    } else {
+        path(CaveLayer::Mouth, -120, 0, y, -83, -41, noise::lerp(y, site.upper, 0.48f), 10);
+    }
+    path(CaveLayer::Mouth, -83, -41, noise::lerp(y, site.upper, site.breach ? 0.68f : 0.48f), -52, 0, site.upper, 10);
+    out.surfaceEntry = out.layers[size_t(CaveLayer::Mouth)].weight > 0 && !site.breach
+                    && !terrain.waterY && !terrain.lakeShore && terrain.river < 0.16f
+                    && terrain.pass < 0.25f && terrain.wonder == NaturalWonder::None
+                    && 128 * (1 + terrain.offset) >= 67;
 }
 
 LL_TYPE_INSTANCE_HOOK(
@@ -345,9 +500,10 @@ LL_TYPE_INSTANCE_HOOK(
             }
 
             int const rockCeiling = surfaceY - shellBlocks;
+            bool const entrance = geology.surfaceEntry && surfaceY >= 68;
             for (int gy = 0; gy < kGridY; ++gy) {
                 int const y = kMinY + gy * kStepY;
-                if (y >= rockCeiling || (y >= safeCeilingY && y >= geology.top)) break;
+                if ((!entrance && y >= rockCeiling) || (y >= safeCeilingY && y >= geology.top)) break;
                 if (y <= bedrockFloorY) continue;
 
                 // Only carve existing solid rock (never touch already-air cells or weaken ocean floor).
@@ -391,7 +547,9 @@ LL_TYPE_INSTANCE_HOOK(
                 // 普通洞网仍在 Y52 以下。山体内的洞层按实测岩顶单独衰减。
                 if (geology.top > 0 && y < geology.top) {
                     float const roof = noise::smoothstep(0, 12, static_cast<float>(rockCeiling - y));
-                    float const opening = geology.opening(static_cast<float>(y)) * floorFade * roof;
+                    // 只有入洞坡道可以穿过保护壳，洞厅与下层洞网仍服从正常岩顶限制。
+                    float const entry = entrance ? geology.layers[size_t(CaveLayer::Mouth)].opening(float(y)) : 0;
+                    float const opening = std::max(entry, geology.opening(float(y)) * roof) * floorFade;
                     carve = std::max(carve, opening * (origDensity + std::max(8.0f, origDensity)));
                 }
                 if (carve > 0.0f) {

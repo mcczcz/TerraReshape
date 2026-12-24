@@ -105,6 +105,7 @@ std::vector<::Block const*> flowerBedStates(std::string_view name) {
     p.smoothStone = findBlock("minecraft:smooth_stone");
     p.seagrass = findBlock("minecraft:seagrass");
     p.kelp = findBlock("minecraft:kelp");
+    p.amethyst = findBlock("minecraft:amethyst_block");
     p.pickle = findBlock("minecraft:sea_pickle");
     p.lily = findBlock("minecraft:waterlily");
     p.lichen = ::Block::tryGetFromRegistry(::HashedString{"minecraft:glow_lichen"},

@@ -16,7 +16,8 @@ struct DensitySculptProbe;
 // 密度与洞内岩面共用同一组世界坐标剖面，按洞段所在高度选择材质。
 enum class CaveLayer : uint8_t {
     KarstStream, SinkholeHall, LavaTube, MagmaChamber, IceTunnel, IceCrack,
-    Fault, Sandstone, SeaCave, LowerShelf, UpperShelf, Count
+    Fault, Sandstone, SeaCave, LowerShelf, UpperShelf,
+    PillarHall, HangingGarden, RiftBridge, DeepGallery, Ramp, Mouth, Count
 };
 
 struct CaveSection {
@@ -27,6 +28,7 @@ struct CaveSection {
 struct GeologicCaves {
     std::array<CaveSection, static_cast<size_t>(CaveLayer::Count)> layers{};
     float top{};
+    bool surfaceEntry{};
 
     static GeologicCaves sample(
         std::shared_ptr<Config const> const& config, int x, int z, uint64_t seed, OverworldNoises3d const& noises

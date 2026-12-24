@@ -70,6 +70,7 @@ struct Palette {
     ::Block const* podzol = nullptr;
     ::Block const* coarseDirt = nullptr;
     ::Block const* calcite = nullptr;
+    ::Block const* amethyst = nullptr;
     ::Block const* diorite = nullptr;
     ::Block const* mossyCobble = nullptr;
     ::Block const* cobble = nullptr;

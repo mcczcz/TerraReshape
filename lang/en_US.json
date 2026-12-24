@@ -5,7 +5,7 @@
     "config.preset_applied": "Saved preset {}. Terrain changes apply to new chunks.",
     "villages.invalid_template": "Missing or invalid village template terrareshape:village/{}/{} ({}x{}x{}, expected odd width and depth of 3-15 and height of 3-384). Layouts using it will be skipped.",
     "status.hooks": "BiomeHooks={} CustomBiomes={}/{} Water={} Surface={} DecorationAndVillages={} Trees={} Residents={} Strongholds={} VillageTemplates={}/{} EndIslands={} EndLayers={}",
-    "status.settings": "Settings (subject to global and dimension switches) Rivers={} Lakes={} Villages={} Strongholds={} Volumetric={} EndIslands={} EndLayers={}",
+    "status.settings": "Settings (subject to global and dimension switches) Rivers={} Lakes={} Villages={} Strongholds={} CaveExpeditions={} Volumetric={} EndIslands={} EndLayers={}",
     "resource_pack.ready": "Resource pack ready for joining players: {}",
     "resource_pack.missing": "TerraReshape resource pack not found. Check mods/TerraReshape/resource_packs/TerraReshape_RP/manifest.json and the server content log.",
     "resource_pack.unavailable": "TerraReshape could not activate its resource pack in the client pack stack. Joining players will not receive it.",

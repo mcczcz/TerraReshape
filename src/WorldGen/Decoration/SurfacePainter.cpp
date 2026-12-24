@@ -520,6 +520,44 @@ private:
         Block const* base = nullptr;
         Block const* cap = nullptr;
         switch (layer) {
+        case CaveLayer::PillarHall: {
+            base = patch < 0 ? p.tuff : p.calcite;
+            cap = patch > 0.12f ? p.dripstone : p.calcite;
+            int const length = std::min((roof - floor - 4) / 2, int(2 + 12 * std::abs(patch)));
+            if (patch > 0.12f) placeDripstone(x, z, roof, -1, length);
+            if (patch < -0.17f) placeDripstone(x, z, floor, 1, length);
+            break;
+        }
+        case CaveLayer::HangingGarden: {
+            auto const roll = hashAt(x, floor, z, 0xCAFE411u);
+            decorateMossGrotto(x, z, floor, roof, patch + 0.12f, roll);
+            if (p.moss && p.caveVine && p.berryVine && roof - floor > 15 && patch > 0.09f) {
+                cap = p.moss;
+                int const drop = std::min(roof - floor - 6, 4 + int(19 * patch) + int(roll % 4));
+                for (int i = 1; i < drop; ++i) set(x, roof - i, z, *p.caveVine);
+                set(x, roof - drop, z, *p.berryVine);
+            }
+            break;
+        }
+        case CaveLayer::RiftBridge:
+            base = patch > 0 ? p.basalt : p.andesite;
+            cap = patch < -0.18f ? p.blackstone : p.tuff;
+            break;
+        case CaveLayer::DeepGallery: {
+            float const seam = noiseAt(x, z, 21, 0xCAFE412u) + patch * 0.36f;
+            base = seam > 0.43f ? p.amethyst : seam > 0.28f ? p.calcite : p.deepslate;
+            cap = seam > 0.35f ? p.calcite : p.tuff;
+            if (seam > 0.48f && p.amethyst && roof - floor > 10) {
+                int const height = std::min(5, 1 + int((seam - 0.48f) * 17));
+                for (int i = 1; i <= height; ++i) set(x, floor + i, z, *p.amethyst);
+            }
+            break;
+        }
+        case CaveLayer::Mouth: case CaveLayer::Ramp:
+            base = patch > -0.08f ? p.calcite : p.andesite;
+            cap = layer == CaveLayer::Mouth ? p.moss : p.tuff;
+            if (p.lichen && hashAt(x, floor, z, 0xCAFE413u) % 7 == 0) set(x, floor + 1, z, *p.lichen);
+            break;
         case CaveLayer::KarstStream:
         case CaveLayer::SinkholeHall:
             cap = patch > 0.18f ? p.dripstone : p.calcite;
@@ -659,6 +697,12 @@ private:
         float const patch = noiseAt(x, z, 22.0, 0xD304u);
         decorateCavernFloor(x, z, y);
         decorateCaveScenery(x, z, y);
+        // 坡道切出地表时同一条方解石带延伸至洞唇。
+        if (mConfig.caves.expeditions && !c.liquid && y >= 62 && y < 112
+            && mGeology[x / 4][z / 4].surfaceEntry && layerAt(x, y + 6, z) == CaveLayer::Mouth) {
+            paint(x, y, z, 2, patch < -0.07f ? mPal.moss : mPal.calcite, {&mPal.ground});
+            return;
+        }
         if (mConfig.overworld.enabled) {
             if (mConfig.ocean.enabled && isSeaColumn(c)) {
                 paintSeabed(x, z, slope, patch);

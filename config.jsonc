@@ -156,6 +156,8 @@
         "networkStrength": 0.35,
         // 洞形跟随地表地质。通道、洞厅、断裂分别沿用上面三项中对应的强度。
         "geology": true,
+        // 大型地下地貌、地表入口和深层连接通道。需要地质洞穴和非零的溶洞强度。
+        "expeditions": true,
         // 新增洞内景观：滴水石柱、钟乳石、苔藓和发光垂藤。需同时开启 decoration.enabled。
         "scenery": true,
         "surfaceShellBlocks": 18,

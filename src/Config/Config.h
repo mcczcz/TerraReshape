@@ -106,6 +106,7 @@ struct CaveConfig {
     float fissureStrength     = 0.25f;
     float networkStrength     = 0.35f;
     bool  geology             = true;
+    bool  expeditions         = true;
     bool  scenery             = true;
     int   surfaceShellBlocks  = 18;
     int   bedrockFloorY       = -54;
