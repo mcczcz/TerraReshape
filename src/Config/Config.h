@@ -11,6 +11,7 @@ namespace terra_reshape {
 struct OverworldMacroConfig {
     bool  villages            = true;
     bool  dungeons            = true;
+    bool  mineshafts          = true;
     bool  volumetricTerrain   = true;
     bool  enabled             = true;
     float continentScale      = 1.0f;

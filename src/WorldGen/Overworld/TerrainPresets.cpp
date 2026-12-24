@@ -136,6 +136,7 @@ bool applyTerrainPreset(Config& config, std::string_view presetName) {
     auto overworld = preset->overworld;
     overworld.villages          = config.overworld.villages;
     overworld.dungeons          = config.overworld.dungeons;
+    overworld.mineshafts        = config.overworld.mineshafts;
     overworld.volumetricTerrain = config.overworld.volumetricTerrain;
     overworld.canyonFloorY      = config.overworld.canyonFloorY;
     auto landforms = preset->landforms;

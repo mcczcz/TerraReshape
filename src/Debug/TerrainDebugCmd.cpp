@@ -62,7 +62,7 @@ void registerCommandsNow() {
                 hooks.water, hooks.surface, hooks.decoration, hooks.trees, hooks.residents, hooks.strongholds,
                 templates.loaded, templates.total, worldgen::isEndIslandHookActive(), worldgen::isEndLayerHookActive());
             auto const switches = tr("status.settings", config.rivers.enabled, config.decoration.tarnChance > 0,
-                ow.villages, ow.dungeons, config.caves.expeditions, ow.volumetricTerrain,
+                ow.villages, ow.dungeons, ow.mineshafts, config.caves.expeditions, ow.volumetricTerrain,
                 config.end.outerIslandBoost > 0, config.end.verticalLayering > 0);
             output.success(fmt::format(
                 "[TerraReshape] enabled={} preset={}\n"

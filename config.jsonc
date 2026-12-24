@@ -21,6 +21,8 @@
         "villages": true,
         // 扩建主世界地下要塞，保留末地传送门，增加主题房间、走廊、刷怪笼和战利品箱。
         "dungeons": true,
+        // 从原版废弃矿井的侧面扩建运矿支线、矿工营地、采掘场和蛛巢。
+        "mineshafts": true,
         // 三维地貌：破碎悬崖、石林、岩拱、稀有浮岛，以及陡坡侧洞口（需同时开启 caves）。
         "volumetricTerrain": true,
         "enabled": true,
