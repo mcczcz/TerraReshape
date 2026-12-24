@@ -279,7 +279,9 @@ MacroTerrainEval macro::terrainBeforeRivers(
             float const gate = cell.kind == Landform::Hills ? 1.0f : reliefGate;
             float const coverage = inlandMask * gate;
             levelGround += coverage * cell.weight * shape.levelGround;
-            reliefY += coverage * std::min(cell.weight, presence) * viewRelief(cell, shape, presence, wx, wz, amplitude);
+            bool const spine = cell.onBelt && cell.kind == Landform::Alpine;
+            float const texture = spine ? 1 + 0.14f * sample.belt.youth - 0.69f * sample.belt.erosion : 1;
+            reliefY += coverage * std::min(cell.weight, presence) * viewRelief(cell, shape, presence, wx, wz, amplitude) * texture;
             if (gullyCoverage) *gullyCoverage += coverage * std::max(0.0f, presence - shape.flatten);
             out.biome.volcanic = std::max(out.biome.volcanic, coverage * shape.volcanic);
             out.biome.crater = std::max(out.biome.crater, coverage * shape.crater);
@@ -304,7 +306,7 @@ MacroTerrainEval macro::terrainBeforeRivers(
             float const w = cell.weight * gate * localStrength;
             float targetY = landformTargetY(cell, shape, profile.baseY, regionalY, presence, peakY,
                                                   config.landforms.plateauStep);
-            if (cell.onBelt && cell.kind == Landform::Alpine) {
+            if (spine) {
                 float const valley = noise::clamp01(shape.flatten / std::max(presence, cell.weight));
                 targetY = noise::lerp(targetY, sample.ridgeY, 0.86f * (1 - valley));
                 summitPin += cell.weight * sample.summit * (1 - valley);
@@ -319,9 +321,9 @@ MacroTerrainEval macro::terrainBeforeRivers(
             activeWeight += cell.weight * gate;
             targetSum += w * yToOffset(targetY);
             blendWeight += w;
-            rugged          += gate * shape.rugged;
+            rugged          += gate * shape.rugged * texture;
             flatten         += gate * shape.flatten;
-            jagSignal       += gate * shape.jagSignal;
+            jagSignal       += gate * shape.jagSignal * texture;
             subCanyon       += gate * shape.canyon;
             out.sculpt.sinkholeFloor += coverage * shape.sinkholeFloor;
             out.sculpt.faultFloor += coverage * shape.crevasse;
@@ -421,6 +423,11 @@ MacroTerrainEval macro::terrainBeforeRivers(
         float const foreplain = 0.84f * landGate * belt.apron * (1 - incision);
         newOffset = noise::lerp(newOffset, yToOffset(81 + 0.4f * regionalY), foreplain);
         levelGround = std::max(levelGround, foreplain);
+        float const bench = landGate * belt.terrace * (1 - incision)
+                          * noise::smoothstep(0.28f, 0.83f, weights[static_cast<size_t>(Landform::Hills)]
+                                                           + weights[static_cast<size_t>(Landform::Basin)]);
+        newOffset = noise::lerp(newOffset, yToOffset(belt.terraceY + 0.23f * regionalY), bench);
+        levelGround = std::max(levelGround, bench);
         float const pass = out.biome.pass;
         auto const site = regional::sample(worldBlockX, worldBlockZ, worldSeed, config, noises,
                                            landGate * nonVanilla, pass);
@@ -607,6 +614,11 @@ LandformSurfaceProbe probeLandformSurface(
         probe.fracturedRock *= keep;
         probe.talus *= keep;
     }
+    float const fresh = land * keep * sample.belt.youth;
+    float const worn = land * keep * sample.belt.erosion;
+    probe.talus = noise::clamp01(probe.talus + 0.32f * fresh);
+    probe.scrub += 0.34f * worn;
+    probe.bare = noise::lerp(probe.bare, 0.70f, fresh) * (1 - 0.70f * worn);
     probe.meadow = std::max(probe.meadow, probe.pass);
     probe.bare = noise::clamp01(probe.bare * (1 - probe.pass) - 0.25f * probe.rain);
     return probe;

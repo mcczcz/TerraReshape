@@ -86,6 +86,19 @@ inline Landmark sample(int x, int z, uint64_t seed, Config const& config, Overwo
         float const r = radius / (108 + 106 * draw(5));
         out.weight = fade(1.1f, 1.51f, r);
         out.targetY = 89 + 8 * rough + (78 + 41 * draw(6)) * fade(0.83f, 1, r);
+        // 干旱方山的软岩先被蚀去，留下分散的平顶残柱和低矮的共同基座。
+        if (climate.hotDry > 0.26f && draw(7) < 0.63f && config.landforms.butteWeight > 0) {
+            float pillars = 0;
+            for (int i = 0; i < 9; ++i) {
+                float const a = i * 2.4f;
+                float const d = 51 * std::sqrt(float(i));
+                float const gap = std::hypot(u - d * std::cos(a), v - d * std::sin(a));
+                float const width = 16 + 21 * draw(30 + i);
+                pillars = std::max(pillars, (43 + 68 * draw(40 + i)) * fade(0.48f, 1, gap / width + 0.16f * rough));
+            }
+            out.weight = fade(182, 258, distance);
+            out.targetY = 84 + 7 * rough + 18 * fade(92, 187, radius) + pillars;
+        }
         break;
     }
     case W::StoneBridge: {
@@ -103,12 +116,20 @@ inline Landmark sample(int x, int z, uint64_t seed, Config const& config, Overwo
     }
     case W::GlacierValley: {
         float const run = noise::smoothstep(-490, 430, v);
-        float const side = std::abs(u + 45 * noise::perlin2D(v / 310.0, 0.5, key));
+        float const cross = u + 45 * noise::perlin2D(v / 310.0, 0.5, key);
+        float const side = std::abs(cross);
         float const valley = fade(57, 193, side);
         out.weight = fade(365, 612, std::abs(v)) * fade(194, 345, side);
         out.ice = fade(27, 86, side) * fade(32, 148, v + 0.009f * side * side);
         out.moraine = fade(6, 32, std::abs(v + 0.006f * side * side - 158)) * valley;
         out.targetY = 206 - 115 * run + 10 * rough + (76 + 19 * rough) * (1 - valley) + 13 * out.moraine;
+        // 支冰川切得较浅，支谷底比主谷高约三十格，在谷口留下陡坎。
+        float const arm = cross * (draw(8) < 0.5f ? -1 : 1);
+        float const along = v - (draw(9) - 0.5f) * 395 + 0.32f * arm + 13 * rough;
+        float const hanging = noise::smoothstep(68, 110, arm) * fade(213, 295, arm)
+                            * fade(24, 80, std::abs(along));
+        out.targetY = noise::lerp(out.targetY, 231 - 115 * run + 0.08f * arm + 5 * rough, hanging);
+        out.ice = std::max(out.ice, hanging * noise::smoothstep(122, 210, arm));
         break;
     }
     case W::Fissure: {

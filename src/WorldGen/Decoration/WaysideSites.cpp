@@ -82,6 +82,10 @@ std::string_view landSite(ColumnInfo const& c, bool coast, bool shore, uint32_t 
         return pick(wet);
     }
     if (containsAny(c.biome, {"forest", "birch", "taiga", "grove", "cherry"})) {
+        if (c.patch.glade > 0.6f) {
+            constexpr char const* camps[] = {"ruined_sawmill", "logging_camp", "hunter_cabin", "ranger_hide"};
+            return pick(camps);
+        }
         constexpr char const* forest[] = {"logging_camp", "charcoal_kiln", "hunter_cabin", "ruined_sawmill",
                                          "ranger_hide", "forest_shrine"};
         return pick(forest);
@@ -273,6 +277,7 @@ void ChunkDecorator::placeWaysideSite(OverworldGeneratorMultinoise& generator) {
                 int floor = std::clamp((low+high+1)/2, door.y-1, door.y+1);
                 if (high-floor > 2 || floor-low > 2) continue;
                 int score = 8*(high-low) + std::abs(door.y-floor) + n - (mine ? 32 : 0);
+                if (woodland(c)) score -= int(5 * c.patch.glade);
                 if (best && best->score <= score) continue;
                 for (int u = -4; u <= 4 && fits; ++u) {
                     for (int v = -4; v <= 4; ++v) {

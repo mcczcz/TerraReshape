@@ -17,9 +17,28 @@ HabitatPatch sampleHabitat(int x, int z, uint64_t seed) {
         return noise::perlin2D(x / scale, z / scale, noise::deriveSeed(seed, salt));
     };
     float const opening = field(109, 0xD3A0u) + 0.38f * field(34, 0xD3A1u);
-    return {noise::smoothstep(0.16f, 0.42f, opening),
-            noise::smoothstep(0.06f, 0.34f, field(54, 0xD3A2u)),
-            noise::smoothstep(0.22f, 0.42f, field(82, 0xD3A3u))};
+    // 每个候选空地完全落在自己的格子内，中心留空，外围约十格逐渐恢复树冠。
+    int const gx = int(std::floor(x / 144.0)), gz = int(std::floor(z / 144.0));
+    auto const h = noise::cellHash2D(gx, gz, noise::deriveSeed(seed, 0xD3A5u));
+    float clearing = 0;
+    if (h % 5 < 2) {
+        int const dx = x - gx * 144 - 45 - int(noise::rehash(h, 1) % 55);
+        int const dz = z - gz * 144 - 45 - int(noise::rehash(h, 2) % 55);
+        float const radius = 10 + noise::rehash(h, 3) % 21;
+        clearing = 1 - noise::smoothstep(radius, radius + 11, std::hypot(float(dx), float(dz)) + 5 * opening);
+    }
+    float const age = field(238, 0xD3A6u) + 0.30f * field(65, 0xD3A7u);
+    float const damage = noise::smoothstep(0.15f, 0.41f, field(82, 0xD3A3u));
+    float const recovery = noise::smoothstep(-0.12f, 0.16f, field(126, 0xD3A8u));
+    HabitatPatch patch{};
+    patch.glade = std::max(clearing, noise::smoothstep(0.16f, 0.42f, opening));
+    patch.bloom = std::max(0.78f * clearing, noise::smoothstep(0.06f, 0.34f, field(54, 0xD3A2u)));
+    patch.windfall = damage;
+    patch.young = (1 - damage) * (1 - noise::smoothstep(-0.32f, -0.09f, age));
+    patch.ancient = (1 - damage) * noise::smoothstep(0.10f, 0.34f, age);
+    patch.regrowth = damage * recovery;
+    patch.decline = damage * (1 - recovery);
+    return patch;
 }
 
 } // namespace
@@ -110,6 +129,10 @@ void TerrainColumns::sampleEnvironment(int x, int z, ColumnInfo& c) {
             c.patch.glade += w * patch.glade;
             c.patch.bloom += w * patch.bloom;
             c.patch.windfall += w * patch.windfall;
+            c.patch.young += w * patch.young;
+            c.patch.ancient += w * patch.ancient;
+            c.patch.regrowth += w * patch.regrowth;
+            c.patch.decline += w * patch.decline;
             c.climate.maritime += w * climate.maritime;
             c.climate.cold += w * climate.cold;
             c.climate.hotDry += w * climate.hotDry;
@@ -176,13 +199,14 @@ StrataColumn TerrainColumns::strataAt(int x, int z) const {
 // 用很宽的南北气候带模拟纬度；中线附近两侧的日照差逐渐消失。
 float TerrainColumns::exposureAt(int x, int z) const {
     float const latitude = static_cast<float>(std::sin((mMinZ + z) / 14000.0));
-    float const southSlope = static_cast<float>(col(x, z - 1).y - col(x, z + 1).y);
+    auto row = [&](int dz) { return col(x-1,z+dz).y + 2*col(x,z+dz).y + col(x+1,z+dz).y; };
+    float const southSlope = 0.25f * (row(-1) - row(1));
     return latitude * southSlope / (1.0f + std::abs(southSlope)) - 0.4f * std::abs(latitude);
 }
 
 float TerrainColumns::snowLineAt(int x, int z) const {
     auto const& c = col(x, z);
-    return c.lines.snow + 10 * exposureAt(x, z) + 9 * c.dither;
+    return c.lines.snow + 16 * exposureAt(x, z) + 9 * c.dither;
 }
 
 float TerrainColumns::rockLineAt(int x, int z) const {

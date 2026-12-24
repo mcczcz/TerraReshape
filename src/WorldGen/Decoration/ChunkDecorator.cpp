@@ -1,4 +1,5 @@
 #include "WorldGen/Decoration/ChunkDecorator.h"
+#include "mc/world/level/biome/Biome.h"
 
 #include <algorithm>
 #include <cmath>
@@ -79,6 +80,39 @@ void ChunkDecorator::scanColumns() {
                 if (c.valid || c.liquid) continue;
             }
             c.y = col(std::clamp(x, 0, 15), std::clamp(z, 0, 15)).y;
+        }
+    }
+    sampleForestEdge();
+}
+
+// 以世界坐标的八格网点模糊林地边界。仅查询装饰视图已有的区块，不请求生成邻块。
+void ChunkDecorator::sampleForestEdge() {
+    float woods[5][5]{}, cover[3][3]{};
+    for (int i = 0; i < 5; ++i) {
+        for (int j = 0; j < 5; ++j) {
+            int const x = (i - 1) * 8, z = (j - 1) * 8;
+            auto const& local = col(std::clamp(x, 0, 15), std::clamp(z, 0, 15));
+            if ((x >= 0 && x < 16 && z >= 0 && z < 16) || !mRegion.getChunkAt(pos(x, mMinY, z))) {
+                woods[i][j] = woodland(local);
+            } else {
+                int const y = std::clamp(int(mRegion.getHeightmapPos(pos(x, mMinY, z)).y) - 1,
+                                         mMinY, int(mRegion.getMaxHeight()) - 1);
+                auto const& name = mRegion.getBiome(pos(x, y, z)).mHash->getString();
+                woods[i][j] = woodland(decorationHabitat(name, customBiome(name)));
+            }
+        }
+    }
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j)
+            for (int a = 0; a < 3; ++a)
+                for (int b = 0; b < 3; ++b)
+                    cover[i][j] += woods[i+a][j+b] * (a == 1 ? 0.5f : 0.25f) * (b == 1 ? 0.5f : 0.25f);
+    for (int x = 0; x < 16; ++x) {
+        for (int z = 0; z < 16; ++z) {
+            int const i = x / 8, j = z / 8;
+            float const u = (x % 8) / 8.0f, v = (z % 8) / 8.0f;
+            mCols[idx(x,z)].patch.woodlandCover = std::lerp(std::lerp(cover[i][j], cover[i+1][j], u),
+                                                            std::lerp(cover[i][j+1], cover[i+1][j+1], u), v);
         }
     }
 }

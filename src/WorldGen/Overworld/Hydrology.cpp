@@ -162,7 +162,13 @@ LakeColumn lakeAt(std::shared_ptr<Config const> const& config, OverworldNoises3d
     float const d = radius / (1 + p.rough * noise::fbm2D(u * 1.6, v * 1.6, p.key, 2, 2, 0.4f));
     if (d >= outerBank) return {};
     float const shelf = p.kind == LakeKind::Salt ? 0.20f : p.kind == LakeKind::Rift ? 0.61f : 0.40f;
-    float const bed = p.level - p.depth + (p.depth + 2) * noise::smootherstep(shelf, 1, d);
+    float bed = p.level - p.depth + (p.depth + 2) * noise::smootherstep(shelf, 1, d);
+    // 只在宽阔的封闭山湖内保留孤峰，岸线和连通河槽仍沿用原湖盆。
+    if (!p.linked && p.kind == LakeKind::Cirque && p.width >= 32 && noise::rehash(p.key, 19) % 4 == 0) {
+        float const r = float(std::hypot(u - 0.09, v + 0.06)) + 0.06f * noise::perlin2D(u * 6, v * 6, p.key);
+        float const summit = p.level + 14 + noise::rehash(p.key, 20) % 18;
+        bed = noise::lerp(bed, summit, 1 - noise::smoothstep(0.04f, 0.47f, r));
+    }
     LakeColumn lake{p.level, bed, 1 - noise::smootherstep(1.04f, outerBank, d), d < 1, d < 1.13f,
                     p.kind, p.linked, d};
     // 只在连通湖的岸带查实际有水的河槽。湖心保持原湖床，干谷和旧河湾不破堤。

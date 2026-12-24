@@ -23,6 +23,8 @@ inline constexpr int directions[][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
 // 与群系边界无关的连续斑块。只在共享的四格采样网上求噪声，树木与林下层共用插值结果。
 struct HabitatPatch {
     float glade{}, bloom{}, windfall{};
+    float young{}, ancient{}, regrowth{}, decline{};
+    float woodlandCover{}; // 周围真实林地占比，供林缘两侧共用
 };
 
 struct ColumnInfo {

@@ -70,6 +70,8 @@ struct LandformCell {
 struct BeltProfile {
     float rain{}, pass{}, passY{}, apron{};
     float tunnelRise{}, tunnelClearance{};
+    float youth{}, erosion{}; // 两端分别偏向新生尖脊、侵蚀圆顶，成熟山系居中
+    float terrace{}, terraceY{};
 };
 
 [[nodiscard]] double prevailingWindAngle(uint64_t seed) noexcept;

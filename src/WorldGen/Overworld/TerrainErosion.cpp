@@ -103,8 +103,13 @@ MacroTerrainEval evaluateOverworldMacro(
         if (lake.nearShore) out.biome.lakeKind = lake.kind;
         int const level = lake.waterLevel(lake.channelLevel);
         if (lake.wet()) out.biome.waterY = static_cast<float>(level);
+        // 在低缓湖岸留出向外抬升的缓坡，陡崖、高峰和河口不抹平。
+        float const shore = lake.level + 2.0f;
+        float const rise = std::max(0.0f, surfaceY - shore);
+        float const shelf = noise::smoothstep(4, 16, rise);
+        float const outer = noise::smoothstep(1, 1.18f, lake.distance);
         float const target = lake.interior || lake.channelLevel ? lake.bottomAt(level)
-                                                               : std::max(surfaceY, lake.level + 2.0f);
+            : shore + rise * noise::lerp(0.18f * outer, 1, shelf);
         surfaceY = noise::lerp(surfaceY, target, lake.bank);
         out.gates.lakeKeep = 1 - lake.bank;
     }

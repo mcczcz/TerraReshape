@@ -57,6 +57,7 @@ private:
 
     void scanGround(int x, int z, ColumnInfo& c);
     void scanColumns();
+    void sampleForestEdge();
     int bankDirection(int x, int z) const;
     std::pair<double, double> windCoords(int x, int z) const;
 
@@ -66,9 +67,10 @@ private:
     void placeWaterPlants(int x, int z, ColumnInfo const& c);
     void placeVegetation(int x, int z);
 
-    static bool woodland(ColumnInfo const& c) {
-        return containsAny(c.biome, {"forest", "birch", "taiga", "grove", "jungle"});
+    static bool woodland(std::string_view biome) {
+        return containsAny(biome, {"forest", "birch", "taiga", "grove", "jungle"});
     }
+    static bool woodland(ColumnInfo const& c) { return woodland(c.biome); }
 
     struct TreeVoxel { int x, y, z; ::Block const* block; };
     float canopyRetention(int x, int z) const;

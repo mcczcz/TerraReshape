@@ -117,6 +117,14 @@ void ChunkDecorator::placeVegetation(int x, int z) {
     }
     if (!c.valid || nearBlockedColumn(x, z)) return;
     if (c.y >= snowLineAt(x, z) && c.kind != Kind::Tepui) return;
+    bool const forest = woodland(c);
+    // 阴湿的林下岩面长地衣，留出道路与结构周边。
+    if (forest && c.shaded && c.climate.wet > 0.38f && exposureAt(x, z) < 0
+        && mPal.lichen && mPal.rock.contains(blockAt(x, c.y, z))
+        && int(hashAt(x, c.y, z, 0xD365u) % 100) < mConfig.decoration.lowlandGrassChance) {
+        placePlant(x, c.y + 1, z, mPal.lichen);
+        return;
+    }
     if (c.kind != Kind::Original) {
         auto const* soil = &blockAt(x, c.y, z);
         auto const h = hashAt(x, c.y, z, 0xD398u);
@@ -220,7 +228,10 @@ void ChunkDecorator::placeVegetation(int x, int z) {
 
     // 连续的疏密斑块跨过区块边界，裸地与灌丛权重再调节当地覆盖率。
     float const patch = noise::smoothstep(-0.28f, 0.32f, noiseAt(x, z, 25.0, 0xD310u));
-    bool const forest = woodland(c);
+    float const margin = forest ? 1 - c.patch.woodlandCover : c.patch.woodlandCover;
+    float const edge = forest || containsAny(c.biome, {"plains", "meadow"}) ? noise::smoothstep(0, 0.5f, margin) : 0;
+    float const clearing = forest && !c.shaded ? c.patch.glade : 0;
+    float const renewal = forest ? c.patch.regrowth + 0.45f * c.patch.young : 0;
     bool const meadow = !c.shaded && (containsAny(c.biome, {"plains", "meadow"}) || (forest && c.patch.glade > 0.35f));
     bool const riparian = c.kind == Kind::Floodplain || c.kind == Kind::OxbowWetland
                        || c.kind == Kind::SaltMarsh || c.kind == Kind::RiftLake;
@@ -229,7 +240,8 @@ void ChunkDecorator::placeVegetation(int x, int z) {
     float const recovery = mConfig.decoration.volcanicSurface
         ? std::max(c.kind == Kind::VolcanicFoothills ? 1.0f : 0.0f, c.probe.deposits.volcanicSoil) : 0.0f;
     float const density = (1 - c.probe.bare) * (1 + c.probe.scrub) * noise::lerp(0.08f, 1.9f, patch)
-                        * (1 + 1.6f * bloom + 0.8f * recovery + (moist ? 0.6f : 0.0f));
+                        * (1 + 1.6f * bloom + 0.8f * recovery + (moist ? 0.6f : 0.0f)
+                           + 0.85f * edge + renewal + clearing);
     float const cover = riparian && watersideAt(x, z) ? std::max(density, 3.5f) : density;
     if (placementRoll(mMinX + x, mMinZ + z, mSeed, c.biomeHash, 0x72u)
         >= mConfig.decoration.lowlandGrassChance * cover) return;
@@ -251,6 +263,13 @@ void ChunkDecorator::placeVegetation(int x, int z) {
         plant = mPal.reeds;
     } else if (containsAny(c.biome, {"cherry"}) && roll < 65 && !mPal.petals.empty()) {
         plant = pickFrom(mPal.petals, h >> 8);
+    } else if (forest && c.shaded && roll < 72 * c.patch.ancient) {
+        plant = roll < 14 ? pickFrom(mPal.mushrooms, h >> 8)
+              : moist ? mPal.mossCarpet : pickFrom(mPal.litter, h >> 8);
+    } else if (!c.shaded && roll < 54 * std::max(edge, renewal) * (1 - clearing)) {
+        plant = c.climate.cold > 0.45f ? mPal.berries : mPal.bush;
+    } else if (forest && watersideAt(x, z) && roll < 67) {
+        plant = roll < 32 ? mPal.fern : mPal.bush;
     } else if (moist && roll < 65) {
         plant = roll < 24 ? mPal.mossCarpet : mPal.fern;
     } else if (forest && !c.shaded && c.patch.glade > 0.12f && c.patch.glade < 0.68f && roll < 35) {

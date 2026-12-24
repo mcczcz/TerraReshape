@@ -610,6 +610,19 @@ private:
             paint(x, y, z, 2, bed, {&mPal.soil, &mPal.rock, &mPal.sand});
             return;
         }
+        // 湿林空地只在四面有岸、底部完整的浅洼积水。
+        if (dcfg.tarnChance > 0 && c.patch.glade > 0.84f && c.climate.wet > 0.52f
+            && containsAny(c.biome, {"forest", "birch", "taiga", "jungle"})
+            && isSoil && y < snowLineAt(x, z) - 12 && patch < -0.22f && minNeighbor >= y && mPal.water
+            && x > 0 && x < 15 && z > 0 && z < 15 && y > mVolume.bottom
+            && mPal.ground.contains(blockAt(x, y - 1, z))
+            && std::ranges::all_of(directions, [&](auto const& d) {
+                auto const& side = blockAt(x + d[0], y, z + d[1]);
+                return mPal.ground.contains(side) || &side == mPal.water;
+            })) {
+            set(x, y, z, *mPal.water);
+            return;
+        }
         if (sediment.playa > 0.32f || sediment.wash > 0.30f) {
             auto const* bed = sediment.wash > 0.30f ? mPal.gravel : (patch < -0.10f ? mPal.clay : mPal.saltCrust);
             paint(x, y, z, 2, bed, {&mPal.soil, &mPal.rock, &mPal.sand});

@@ -64,7 +64,13 @@ MountainBelt mountainBelt(double x, double z, uint64_t seed) noexcept {
     float const span = 1 - noise::smootherstep(0.5f * length - 1150, 0.5f * length, end);
     float const peaks = noise::smoothstep(-0.32f, 0.28f,
         noise::perlin2D(v / 850, beltId + 0.37, salt(seed, 0x6E18)));
-    float const axis = 1 - noise::smoothstep(20, 460, distance);
+    // 整段共享地质年龄。只有造山带本身使用该值，段端随 span 淡出。
+    float const age = unit(key, 8);
+    float const young = 1 - noise::smoothstep(0.17f, 0.43f, age);
+    float const old = noise::smoothstep(0.58f, 0.88f, age);
+    float const axis = 1 - noise::smoothstep(20 + 42 * old, 460 + 95 * old, distance);
+    float const crest = 1 - noise::smoothstep(0, 155, distance);
+    float const knife = young * noise::smoothstep(0.38f, 0.84f, peaks);
     // 斜向支脊从主轴分叉并在谷侧隐没，鞍部不断开整条山脉。
     double const fingers = v / 1200.0 + std::abs(std::remainder(phase, period)) / 940.0
                          + 0.65 * noise::perlin2D(u / 1200, v / 1450, salt(seed, 0x6E19));
@@ -75,8 +81,11 @@ MountainBelt mountainBelt(double x, double z, uint64_t seed) noexcept {
     float const foot = span * (1 - noise::smootherstep(1250, 1550, distance));
     // 主峰下方留一圈高肩，向前山退成较缓的林坡；支脊仍能越过这条台肩。
     float const shoulder = 1 - noise::smootherstep(330, 680, distance);
-    float const ridgeY = 116 + 44 * shoulder + axis * (70 + 85 * peaks) + (1 - axis) * 64 * spur;
-    float const summit = axis * peaks * span;
+    float const spine = noise::lerp(axis, 0.48f * axis + 0.52f * crest, knife);
+    float const ridgeY = 116 + (44 - 21 * old) * shoulder
+        + spine * noise::lerp(70 + 85 * peaks, 37 + 31 * peaks, old)
+        + (1 - axis) * (64 - 35 * old) * spur;
+    float const summit = spine * peaks * span * (1 - old);
     float const lithology = noise::perlin2D(u / 1450, v / 1870, salt(seed, 0x6E13));
     float const cuesta = noise::smoothstep(-0.18f, 0.18f, lithology);
     float fan = 0;
@@ -91,9 +100,19 @@ MountainBelt mountainBelt(double x, double z, uint64_t seed) noexcept {
     float const between = noise::smoothstep(0.38f, 0.48f, static_cast<float>(std::abs(std::remainder(phase, period)) / period));
     float const basin = (1 - foot) * valley * noise::lerp(0.45f + 0.55f * span, 0.72f, between);
     float const wall = (unit(key, 4) < 0.5f ? -1 : 1) * static_cast<float>(std::remainder(phase, period));
-    float const gorge = span * (1 - noise::smootherstep(13, 110, std::abs(wall - 420 - 160 * peaks)))
+    float const gorge = span * (1 - 0.74f * old) * (1 - noise::smootherstep(13, 110, std::abs(wall - 420 - 160 * peaks)))
                       * noise::smoothstep(-0.35f, 0.05f, lithology);
     BeltProfile profile{};
+    profile.youth = young * core;
+    profile.erosion = old * core;
+    // 从山前台地缓降到宽谷底。沿脊起伏控制阶地宽度，避开相邻造山带的分界。
+    if (span > 0 && distance > 1150 && distance < 2140 && between < 1) {
+        float const edge = 1630 + 125 * lithology + 85 * old;
+        profile.terrace = span * (1 - between) * noise::smootherstep(1150, 1360, distance)
+                        * (1 - noise::smootherstep(edge + 80, edge + 295, distance));
+        profile.terraceY = 76 + 6 * (1 - noise::smoothstep(edge - 130, edge - 46, distance))
+                         + 4 * lithology;
+    }
     float const side = std::copysign(distance, static_cast<float>(std::remainder(phase, period)));
     if (span > 0 && distance < 1550) {
         profile.apron = span * noise::smootherstep(1020, 1320, distance)

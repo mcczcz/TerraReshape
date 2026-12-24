@@ -182,7 +182,10 @@ bool ChunkDecorator::allowsTreeAt(::BlockPos const& foot) {
     if (barrenBiome(c.kind) || c.kind == Kind::SaltFlat || c.kind == Kind::AlpineScree
         || c.kind == Kind::AlpineMeadow || c.kind == Kind::StoneForest) return false;
     // 两个原版树木入口会先后询问同一棵树。固定脚下坐标抽样，不消耗世界生成随机数。
-    float const keep = canopyRetention(x, z);
+    // 幼龄林和恢复林给低矮补植留光，原始林留少量空间给粗干老树。
+    float keep = canopyRetention(x, z);
+    if (woodland(c) && mConfig.decoration.groveTreeChance > 0)
+        keep *= 1 - 0.40f * c.patch.young - 0.60f * c.patch.regrowth - 0.17f * c.patch.ancient;
     if (keep < 1 && noise::hashToUnit(hashAt(x, c.y, z, 0xD3A4u)) >= keep) return false;
     return !mPal.barrenTreeBase.contains(blockAt(x, c.y, z));
 }
@@ -215,7 +218,13 @@ float ChunkDecorator::canopyRetention(int x, int z) const {
         float const line = treeLineAt(x, z);
         cover *= 1 - noise::smoothstep(line - 21, line + 2, static_cast<float>(c.y));
     }
-    if (woodland(c) && !watersideAt(x, z)) cover *= (1 - c.patch.glade) * (1 - 0.54f * c.patch.windfall);
+    if (woodland(c)) {
+        cover *= 1 - c.patch.glade;
+        if (!watersideAt(x, z)) {
+            cover *= (0.20f + 0.80f * c.patch.woodlandCover) * (1 - 0.55f * c.patch.decline);
+            cover *= 1 - 0.53f * std::max(0.0f, -c.probe.rain);
+        }
+    }
     if (mConfig.decoration.volcanicSurface) {
         auto const& d = c.probe.deposits;
         cover *= 1 - noise::smoothstep(0.13f, 0.52f, std::max(d.ash, d.lavaFlow));
@@ -231,7 +240,9 @@ void ChunkDecorator::placeGroveTree() {
 }
 
 void ChunkDecorator::tryGroveTree(uint32_t h, bool companion) {
-    bool const giantCandidate = !companion && noise::rehash(h, 8) % 10 == 0;
+    auto const& center = col(8, 8);
+    float const ancient = woodland(center) ? center.patch.ancient : 0;
+    bool const giantCandidate = !companion && noise::rehash(h, 8) % 100 < 10 + 58 * ancient;
     int const margin = giantCandidate ? 5 : 3;
     int const span = 16 - 2 * margin;
     int const x = margin + h % span, z = margin + noise::rehash(h, 1) % span;
@@ -288,13 +299,22 @@ void ChunkDecorator::tryGroveTree(uint32_t h, bool companion) {
     bool const wetValley = bank || watersideAt(x, z) || containsAny(c.biome, {"river"})
                         || (c.probe.dominant == Landform::Basin && c.climate.wet > 0.45f);
     bool const valley = wetValley || c.probe.deposits.fan > 0.26f || c.probe.talus > 0.20f;
-    bool const windfall = woods && !exposed && !jungle && !bank && c.patch.windfall > 0.52f;
-    if (companion && (savanna || (!valley && !birchGrove && !windfall && !fertile) || grove < 0.43f)) return;
+    bool const stand = woodland(c) && !exposed && !bank;
+    auto const& patch = c.patch;
+    float const saplings = stand ? patch.young + patch.regrowth : 0;
+    float const old = stand ? patch.ancient : 0;
+    bool const windfall = stand && patch.windfall > 0.52f;
+    bool const edge = !woods && containsAny(c.biome, {"plains", "meadow"}) && patch.woodlandCover > 0.12f;
+    bool const understory = saplings > 0.27f || old > 0.50f || edge;
+    if (companion && (savanna || (!valley && !birchGrove && !windfall && !fertile && !understory)
+                      || (grove < 0.43f && !understory))) return;
     // 草甸中心稀疏，外围逐渐恢复林冠。火山外坡在积灰带之外恢复林地。
     float const soil = mConfig.decoration.volcanicSurface ? c.probe.deposits.volcanicSoil : 0;
     float const cover = (1 - 0.94f * c.probe.meadow) * (1 + 2.5f * soil) * canopyRetention(x, z);
-    float const chance = mConfig.decoration.groveTreeChance * grove * cover * (1 + 0.75f * c.probe.rain)
-                       * (savanna ? 0.65f : (valley || birchGrove || windfall || fertile ? 2.4f : (woods ? 1.0f : 0.35f)))
+    float const growth = std::max({grove, 0.80f * saplings, 0.76f * old, edge ? patch.woodlandCover : 0.0f});
+    float const chance = mConfig.decoration.groveTreeChance * growth * cover * (1 + 0.75f * c.probe.rain)
+                       * (savanna ? 0.65f : (valley || birchGrove || windfall || fertile ? 2.4f :
+                          (woods ? 1.0f + 1.75f * saplings + 0.95f * old : edge ? 1.25f : 0.35f)))
                        * (shoulder ? 1.0f : 1.0f - c.probe.bare);
     float const density = c.kind == Kind::DrumlinPasture ? 0.20f : c.kind == Kind::Floodplain && bank ? 1.6f : 1.0f;
     if (noise::rehash(h, 2) % 100 >= chance * density) return;
@@ -321,6 +341,10 @@ void ChunkDecorator::tryGroveTree(uint32_t h, bool companion) {
     double const windX = windCoords(x + 1, z).first - u, windZ = windCoords(x, z + 1).first - u;
     size_t const lee = std::abs(windX) > std::abs(windZ) ? (windX > 0 ? 1 : 0) : (windZ > 0 ? 3 : 2);
     auto const& dir = directions[exposed ? lee : noise::rehash(h, 5) % 4];
+    auto const variant = noise::rehash(h, 10) % 100;
+    if (c.kind == Kind::DolineMeadow && !c.shaded && slope <= 1 && variant < 54) {
+        if (placeStandingTree(x, z, kind, blocks, TreeForm::Tiered, 12 + noise::rehash(h, 4) % 8, dir)) return;
+    }
     if (c.kind == Kind::Tepui || c.kind == Kind::Atoll || c.kind == Kind::DolineMeadow) {
         placeStandingTree(x, z, kind, blocks, c.kind == Kind::Atoll ? TreeForm::Umbrella : TreeForm::Shrub,
                           c.kind == Kind::Atoll ? 6 : 3, dir);
@@ -339,13 +363,33 @@ void ChunkDecorator::tryGroveTree(uint32_t h, bool companion) {
     }
     if (kind == TreeKind::Oak && sheltered && mPal.water && waterDir >= 0
         && placeStandingTree(x, z, kind, blocks, TreeForm::Willow, height + 4, directions[waterDir])) return;
-    if (giantCandidate && !windfall && !c.shaded && sheltered && grove > 0.45f && kind != TreeKind::Birch
-        && (wetValley || (woods && (c.climate.wet > 0.45f || kind == TreeKind::Spruce)))) {
+    // 衰退林保留少量带断枝的枯立木，恢复林以树桩和新生小树为主。
+    if (stand && noise::rehash(h, 31) % 100 < 48 * patch.decline + 15 * patch.regrowth) {
+        int const trunk = patch.decline > patch.regrowth ? 4 + noise::rehash(h, 32) % 6 : 1;
+        if (c.y + trunk >= mRegion.getMaxHeight()) return;
+        for (int dy = 1; dy <= trunk; ++dy)
+            if (!acceptsRoot(x, c.y + dy, z)) return;
+        for (int dy = 1; dy <= trunk; ++dy) set(x, c.y + dy, z, *blocks.log);
+        if (trunk > 3 && blockAt(x + dir[0], c.y + trunk - 2, z + dir[1]).isAir())
+            set(x + dir[0], c.y + trunk - 2, z + dir[1], *blocks.log);
+        return;
+    }
+    if ((edge || (stand && (patch.glade > 0.32f || patch.woodlandCover < 0.62f))) && variant < 68) {
+        placeStandingTree(x, z, kind, blocks, TreeForm::Shrub, 3, dir);
+        return;
+    }
+    if (variant < 89 * saplings) {
+        bool const shrub = noise::rehash(h, 33) % 4 == 0;
+        placeStandingTree(x, z, kind, blocks, shrub ? TreeForm::Shrub : TreeForm::Upright,
+                          shrub ? 3 : 5 + noise::rehash(h, 34) % 3, dir);
+        return;
+    }
+    if (giantCandidate && !windfall && saplings < 0.25f && !c.shaded && sheltered && growth > 0.45f && kind != TreeKind::Birch
+        && (wetValley || old > 0.6f || (woods && (c.climate.wet > 0.45f || kind == TreeKind::Spruce)))) {
         int const giantHeight = conifer ? 18 + noise::rehash(h, 9) % 15 : (jungle ? 24 : 19) + noise::rehash(h, 9) % 9;
         if (placeStandingTree(x, z, kind, blocks, TreeForm::Giant, giantHeight, dir)) return;
     }
-    auto const variant = noise::rehash(h, 10) % 100;
-    if (jungle) {
+    if (jungle && !windfall) {
         if (!c.shaded && !exposed && variant >= 20) {
             bool const tiered = variant >= (wetValley ? 50u : 65u);
             int const jungleHeight = (tiered ? 14 : 9) + noise::rehash(h, 4) % 5;
@@ -355,7 +399,7 @@ void ChunkDecorator::tryGroveTree(uint32_t h, bool companion) {
         placeStandingTree(x, z, kind, blocks, TreeForm::Shrub, 3, dir);
         return;
     }
-    if (noise::rehash(h, 6) % 100 < (windfall ? 74u : 9u)) {
+    if (noise::rehash(h, 6) % 100 < (windfall ? 74.0f : 9 + 18 * old)) {
         int const length = 3 + noise::rehash(h, 7) % 2;
         auto const log = ::Block::tryGetFromRegistry(::HashedString{blocks.log->getTypeName()},
             ::Block::BlockStatesType{{"pillar_axis", std::string(dir[0] ? "x" : "z")}});
@@ -363,7 +407,7 @@ void ChunkDecorator::tryGroveTree(uint32_t h, bool companion) {
         for (int i = 0; i < length; ++i) {
             int const px = x + dir[0] * i, pz = z + dir[1] * i;
             auto const& soil = col(px, pz);
-            if (!soil.valid || soil.y != c.y || !blockAt(px, c.y + 1, pz).isAir()
+            if ((mVillage && mVillage->excludesTree(px, pz)) || !soil.valid || soil.y != c.y || !acceptsRoot(px, c.y + 1, pz)
                 || !mPal.plantSoil.contains(blockAt(px, c.y, pz))) return;
         }
         for (int i = 0; i < length; ++i) {
@@ -372,13 +416,18 @@ void ChunkDecorator::tryGroveTree(uint32_t h, bool companion) {
             if (mConfig.decoration.lowlandGrassChance <= 0 || c.y + 2 >= mRegion.getMaxHeight()) continue;
             uint32_t const detail = noise::rehash(h, 30 + i);
             placePlant(px, c.y + 2, pz, detail % 3 == 0 ? pickFrom(mPal.mushrooms, detail) : mPal.mossCarpet);
-            placePlant(px - dir[1], c.y + 1, pz + dir[0], pickFrom(mPal.mushrooms, detail >> 8));
+            for (int side : {-1, 1}) {
+                int const sx = px - side * dir[1], sz = pz + side * dir[0];
+                auto const& beside = col(sx, sz);
+                if (!beside.valid || beside.y != c.y || !mPal.plantSoil.contains(blockAt(sx, c.y, sz))) continue;
+                placePlant(sx, c.y + 1, sz, side < 0 ? pickFrom(mPal.mushrooms, detail >> 8) : mPal.fern);
+            }
         }
         return;
     }
 
     if (kind == TreeKind::Birch) {
-        placeStandingTree(x, z, kind, blocks, TreeForm::Upright, 10 + noise::rehash(h, 4) % 7, dir);
+        placeStandingTree(x, z, kind, blocks, TreeForm::Upright, 10 + noise::rehash(h, 4) % 7 + int(4 * old), dir);
         return;
     }
     if (kind == TreeKind::Oak && wetValley && sheltered
@@ -388,7 +437,7 @@ void ChunkDecorator::tryGroveTree(uint32_t h, bool companion) {
         if (kind == TreeKind::Oak && variant >= 75 && !wetValley
             && placeStandingTree(x, z, kind, blocks, TreeForm::Spreading, height + 1, dir)) return;
     }
-    placeStandingTree(x, z, kind, blocks, TreeForm::Upright, height, dir);
+    placeStandingTree(x, z, kind, blocks, TreeForm::Upright, height + int(5 * old), dir);
 }
 
 bool ChunkDecorator::acceptsRoot(int x, int y, int z) const {
@@ -435,6 +484,8 @@ void ChunkDecorator::decorateForestFloor(int x, int z, bool redwood) {
             if (dx * dx + dz * dz > radius * radius - static_cast<int>(h % 6)) continue;
             if (redwood && mPal.podzol && h % 5 != 0 && acceptsRoot(px, c.y + 1, pz))
                 set(px, c.y, pz, *mPal.podzol);
+            else if (!redwood && c.patch.ancient > 0.45f && mPal.coarseDirt && h % 3 == 0
+                     && blockAt(px, c.y + 1, pz).isAir()) set(px, c.y, pz, *mPal.coarseDirt);
             if (static_cast<int>((h >> 8) % 100) >= mConfig.decoration.lowlandGrassChance * 3) continue;
             auto* plant = redwood ? (h % 3 ? mPal.fern : mPal.mossCarpet)
                 : pickFrom(c.shaded ? mPal.litter : mPal.wildflowers, h >> 16);
@@ -518,8 +569,8 @@ bool ChunkDecorator::placeStandingTree(int x, int z, TreeKind kind, TreeBlocks b
             }
         }
     }
-    if ((giant && kind == TreeKind::Spruce) || kind == TreeKind::Birch)
-        decorateForestFloor(x, z, giant);
+    if (giant || kind == TreeKind::Birch || (mature && c.patch.ancient > 0.45f))
+        decorateForestFloor(x, z, giant && kind == TreeKind::Spruce);
     return true;
 }
 
