@@ -60,6 +60,11 @@ float vanillaOffsetAt(OverworldNoises3d const& noises, int x, int z) noexcept;
 float riverValleyMask(OverworldNoises3d const& noises, int x, int z, float offset, uint64_t seed) noexcept;
 LakeColumn lakeAt(std::shared_ptr<Config const> const& config, OverworldNoises3d const& noises,
                   int x, int z, uint64_t seed) noexcept;
+struct WaterProfile {
+    int level{}, bed{};
+};
+WaterProfile plannedWater(std::shared_ptr<Config const> const& cfg, OverworldNoises3d const& noises,
+                          int x, int z, uint64_t seed) noexcept;
 bool registerHighWaterHook();
 void unregisterHighWaterHook();
 

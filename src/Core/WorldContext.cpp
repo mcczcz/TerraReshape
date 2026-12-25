@@ -64,6 +64,7 @@ LL_TYPE_INSTANCE_HOOK(
 
     uint64_t const s64 = seed.mValue;
     bindOverworld(*this, s64);
+    if (!biomeOverride) worldgen::applyBiomeSpawns(dimension.getBiomeRegistry());
     if (!gFactoryHooked && !biomeOverride && mNoises->has_value()) {
         mBiomeSource = worldgen::wrapTerrainBiomes(std::move(mBiomeSource), *this, s64, (*mNoises)->mCommonNoise.get(),
                                                    dimension.getBiomeRegistry(), dimension.mHeightRange.get());
@@ -204,6 +205,7 @@ void bindLoadedGenerators() {
                 auto& multi = *static_cast<OverworldGeneratorMultinoise*>(generator);
                 bindOverworld(multi, seed.mValue);
                 if (multi.mNoises->has_value()) {
+                    worldgen::applyBiomeSpawns(overworld->getBiomeRegistry());
                     multi.mBiomeSource = worldgen::wrapTerrainBiomes(
                         std::move(multi.mBiomeSource), multi, seed.mValue, (*multi.mNoises)->mCommonNoise.get(),
                         overworld->getBiomeRegistry(), overworld->mHeightRange.get()

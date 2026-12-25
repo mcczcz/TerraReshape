@@ -52,6 +52,19 @@ inline bool allowsGrass(std::string_view biomeName) {
     );
 }
 
+inline bool groundPlant(std::string_view name) {
+    if (!name.starts_with("minecraft:")) return false;
+    name.remove_prefix(sizeof("minecraft:") - 1);
+    static constexpr std::string_view plants[] = {
+        "short_grass", "tallgrass", "tall_grass", "fern", "large_fern", "double_plant", "deadbush",
+        "dandelion", "poppy", "blue_orchid", "allium", "azure_bluet", "oxeye_daisy", "cornflower",
+        "lily_of_the_valley", "sunflower", "lilac", "rose_bush", "peony", "red_flower", "yellow_flower",
+        "pink_petals", "wildflowers", "leaf_litter", "short_dry_grass", "bush", "firefly_bush", "moss_carpet"
+    };
+    return std::ranges::find(plants, name) != std::end(plants) || name.ends_with("_sapling") || name == "sapling"
+        || name.ends_with("_tulip");
+}
+
 inline bool isTreePart(std::string_view blockName) { return containsAny(blockName, {"leaves", "log"}); }
 
 } // namespace terra_reshape::worldgen::decoration

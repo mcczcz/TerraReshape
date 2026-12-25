@@ -1,6 +1,10 @@
 #include "WorldGen/Overworld/VillagePlan.h"
 
 #include "Core/Noise/Noise.h"
+#include "Config/ConfigManager.h"
+#include "WorldGen/Decoration/Palette.h"
+#include "WorldGen/Overworld/MountainGrid.h"
+#include "WorldGen/Overworld/StructureTerrain.h"
 #include "mc/world/actor/ActorDefinitionIdentifier.h"
 #include "mc/world/level/BlockSource.h"
 #include "mc/world/level/biome/Biome.h"
@@ -61,7 +65,20 @@ struct Surface {
 // 读取未加建筑地基的实际密度体积，水面和河床分别记录。只为候选村址计算，规划期间每块只取一次。
 class Survey {
 public:
-    Survey(OverworldGeneratorMultinoise& g, BlockSource& r) : generator(g), region(r) {}
+    Survey(OverworldGeneratorMultinoise& g, BlockSource& r, Point center, ChunkPos const* owner = nullptr)
+    : generator(g), region(r) {
+        // 每份规划只读一次蓝图。原版村扩建排除本村，仍按原有拼图部件逐个避让。
+        constexpr int reach = villageRadius * 16 + 16;
+        BoundingBox search{{center.first - reach, r.getMinHeight(), center.second - reach},
+                           {center.first + reach, r.getMaxHeight() - 1, center.second + reach}};
+        occupied = structureBounds(g, search, owner);
+    }
+
+    bool blocked(Point p, int lower, int upper) const {
+        return std::ranges::any_of(occupied, [&](BoundingBox const& b) {
+            return lower <= b.max.y && upper >= b.min.y && overlaps(p, 1, b);
+        });
+    }
     BlockPos size(VillageStyle const& style, std::string_view name) {
         auto [it, added] = sizes.try_emplace(name);
         if (added) it->second = templateSize(region.getLevel(), style, name);
@@ -83,6 +100,10 @@ public:
             volume.mDimensionBottom       = bottom;
             volume.mInitBlock             = air;
             generator.prepareHeights(volume, cp, nullptr, false);
+            auto binding = core::WorldContext::getInstance().find(&generator);
+            auto cfg = ConfigManager::getInstance().snapshot();
+            MountainGrid peaks;
+            bool const high = binding && peaks.sample(cfg, cp, *binding, ceiling());
             for (int col = 0; col < 256; ++col) {
                 auto** column = blocks.data() + col * height;
                 int    y      = height - 1;
@@ -98,13 +119,20 @@ public:
                     auto* block  = column[y - dy];
                     solid       &= block && block != air && block->getTypeName().find("lava") == std::string::npos;
                 }
-                it->second[col] = {bottom + y, bottom + top, solid};
+                int groundY = bottom + y, topY = bottom + top;
+                if (high && solid && y == top && groundY >= 240 && groundY < 256
+                    && decoration::palette().ground.contains(*column[y])) {
+                    int target = peaks.top(*cfg, col / 16, col % 16, ceiling());
+                    if (target >= 256) groundY = topY = target;
+                }
+                it->second[col] = {groundY, topY, solid};
             }
         }
         return it->second[(p.first & 15) * 16 + (p.second & 15)];
     }
 
 private:
+    std::vector<BoundingBox> occupied;
     std::map<std::string_view, BlockPos>                   sizes;
     OverworldGeneratorMultinoise&                          generator;
     BlockSource&                                           region;
@@ -125,6 +153,9 @@ std::optional<int> lotFloor(Survey& survey, Lot const& lot, VillageStyle const& 
     if (hi - lo > (&style == &alpine || &style == &marsh ? 4 : 2)) return {};
     int floor = hi + (&style == &marsh || &style == &jungle);
     if (floor + lot.size.y > survey.ceiling()) return {};
+    for (int x = -lot.radiusX(); x <= lot.radiusX(); ++x)
+        for (int z = -lot.radiusZ(); z <= lot.radiusZ(); ++z)
+            if (survey.blocked(shift(lot.center, {x,z}, 1), floor - 8, floor + lot.size.y - 1)) return {};
     return floor;
 }
 
@@ -184,6 +215,7 @@ bool road(Plan& plan, Survey& survey, Point start, Point dir, int distance, int 
             if (!s.valid || s.top - s.ground > 4 || s.ground < y - 6 || s.top > y + 2) return false;
             auto existing = plan.lanes.find(p);
             if (existing != plan.lanes.end() && existing->second.y != y) return false;
+            if (survey.blocked(p, y - 8, y + 5)) return false;
             proposed.emplace(p, Lane{y, {}, s.top > s.ground});
         }
     }
@@ -322,7 +354,8 @@ std::map<Point, int> streetGrades(NativeVillage const& village, Survey& survey, 
         if (descents != 1 || water.contains(p)) uphill = {};
         if (repair || uphill != Point{} || water.contains(p)) {
             auto s = survey.at(p);
-            plan.lanes.emplace(p, Lane{y, uphill, s.top > s.ground, s.ground});
+            if (!survey.blocked(p, std::min(y - 1, s.ground), std::max(y + 5, s.top)))
+                plan.lanes.emplace(p, Lane{y, uphill, s.top > s.ground, s.ground});
         }
     }
     return grades;
@@ -363,7 +396,7 @@ VillageStyle const* candidateStyle(WorldGenerator& gen, Point center) {
     auto y = gen.getPreliminarySurfaceLevel({center.first >> 2, center.second >> 2});
     if (!y) return nullptr;
     auto* biome = gen.getBiomeSource()._getBiome({
-        BlockPos{center.first, *y + 8, center.second},
+        BlockPos{center.first, std::min(319, structureSurfaceY(gen, center.first, center.second, *y) + 8), center.second},
         true
     });
     return biome ? styleFor(biome->mHash->getString()) : nullptr;
@@ -373,7 +406,7 @@ Plan newVillage(OverworldGeneratorMultinoise& gen, BlockSource& region, Point ce
     Plan plan;
     plan.style = candidateStyle(gen, center);
     if (!plan.style) return {};
-    Survey survey(gen, region);
+    Survey survey(gen, region, center);
     auto squareSize = survey.size(*plan.style, "square");
     if (!squareSize.x) return {};
     Lot square{center, 0, {0, -1}, "square", squareSize};
@@ -641,7 +674,7 @@ Plan extendVillage(
     uint64_t                      roll
 ) {
     Plan   plan{village.style};
-    Survey survey(gen, region);
+    Survey survey(gen, region, {village.start.x * 16 + 8, village.start.z * 16 + 8}, &village.start);
     auto   grades = streetGrades(village, survey, plan);
     int    limit  = std::min(3, 1 + int(village.pieces.size()) / 16);
     std::vector<std::string_view> buildings(plan.style->buildings.begin(), plan.style->buildings.end());

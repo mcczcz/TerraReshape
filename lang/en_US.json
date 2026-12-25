@@ -1,4 +1,5 @@
 {
+    "structures.compat_failed": "Some structure hooks are unavailable. Blueprints={} locate={} generation={} heightmap={}",
     "mod.loaded": "Mod loaded",
     "mod.enabled": "Mod enabled",
     "config.adjusted": "Setting {} is out of range ({}). Effective value is {}.",

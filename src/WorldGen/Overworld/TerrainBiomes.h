@@ -15,6 +15,7 @@ std::unique_ptr<BiomeSource> wrapTerrainBiomes(
     std::unique_ptr<BiomeSource> source, OverworldGeneratorMultinoise& owner, uint64_t seed,
     OverworldNoises3d const& noises, BiomeRegistry const& registry, DimensionHeightRange const& range
 );
+void applyBiomeSpawns(BiomeRegistry& registry);
 bool enableTerrainBiomes();
 struct BiomeStatus {
     bool hooks{};

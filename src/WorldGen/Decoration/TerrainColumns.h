@@ -34,6 +34,7 @@ struct ColumnInfo {
     bool             liquid = false;
     bool             blocked = false;
     bool             shaded = false;
+    bool             planted = false;
     bool             water = false;
     int              waterY{};
     float            dither{};

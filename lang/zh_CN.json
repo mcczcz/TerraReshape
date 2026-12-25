@@ -1,4 +1,5 @@
 {
+    "structures.compat_failed": "部分原版结构适配未启用。蓝图={} 定位={} 结构生成={} 高度图={}",
     "mod.loaded": "模组已加载",
     "mod.enabled": "模组已启用",
     "config.adjusted": "配置项 {} 的值 {} 超出范围，本次生效值为 {}。",

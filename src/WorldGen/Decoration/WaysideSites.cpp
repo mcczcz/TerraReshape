@@ -1,6 +1,7 @@
 #include "WorldGen/Decoration/ChunkDecorator.h"
 
 #include "WorldGen/Overworld/VillagePlan.h"
+#include "WorldGen/Overworld/StructureTerrain.h"
 #include "mc/world/level/BlockPalette.h"
 #include "mc/world/level/Level.h"
 #include "mc/world/level/levelgen/structure/StructureFeature.h"
@@ -19,26 +20,6 @@ namespace {
 
 using village::Point;
 using village::shift;
-
-bool nearStructure(OverworldGeneratorMultinoise& gen, int cx, int cz, int y, uint64_t seed, bool villages) {
-    // 自建村在外围宅地之外再留一个区块，原版村额外预留街边扩建空间。
-    if (villages) {
-        auto [x, z] = village::candidateCenter(village::cell(cx), village::cell(cz), seed);
-        if (std::max(std::abs((x >> 4) - cx), std::abs((z >> 4) - cz)) <= village::villageRadius + 1) return true;
-    }
-    int x = cx * 16, z = cz * 16;
-    BoundingBox area{{x - 26, y - 10, z - 26}, {x + 41, y + 20, z + 41}};
-    auto const& registry = gen.mStructureFeatureRegistry.get();
-    for (auto const& feature : registry->mStructureFeatures.get()) {
-        bool hit = false;
-        feature->foreachIntersectingStructureStart(area, [&](StructureStart& start) {
-            auto const& bounds = start.boundingBox.get();
-            if (start.isValid() && bounds.max.y >= area.min.y && bounds.min.y <= area.max.y) hit = true;
-        });
-        if (hit) return true;
-    }
-    return false;
-}
 
 StructureTemplate& siteTemplate(BlockSource& region, std::string_view name) {
     auto& level = region.getLevel();
@@ -122,7 +103,16 @@ void ChunkDecorator::placeWaysideSite(OverworldGeneratorMultinoise& generator) {
     }
     bool shore = wet >= 12;
     if ((!inland && !shore) || wet == 256) return;
-    if (nearStructure(generator, mChunkX, mChunkZ, col(8, 8).y, mSeed, mConfig.overworld.villages)) return;
+    // 依据实际布局避让，未通过建村条件的候选中心不占地。
+    if (mVillage && (!mVillage->plans.empty() || mVillage->treeClearance.any())) return;
+    auto const footprints = structureBounds(generator, {{mMinX - 2, mMinY, mMinZ - 2},
+        {mMinX + 17, mRegion.getMaxHeight() - 1, mMinZ + 17}});
+    auto reserved = [&](Point p, int bottom, int top) {
+        return std::ranges::any_of(footprints, [&](BoundingBox const& b) {
+            return bottom <= b.max.y && top >= b.min.y
+                && village::overlaps({mMinX + p.first, mMinZ + p.second}, 2, b);
+        });
+    };
 
     auto at = [&](Point p) -> ColumnInfo const& { return col(p.first, p.second); };
     auto inside = [](Point p) { return p.first >= 0 && p.first < 16 && p.second >= 0 && p.second < 16; };
@@ -173,7 +163,7 @@ void ChunkDecorator::placeWaysideSite(OverworldGeneratorMultinoise& generator) {
                 if (land) {
                     if (!c.valid || std::abs(c.y-level) > 1) return {};
                 } else if (!c.water || c.y != water) return {};
-                if (!clear(p, c.y+1, level+3)) return {};
+                if (reserved(p, level-12, level+3) || !clear(p, c.y+1, level+3)) return {};
                 if (!land && j != 0 && (i == 1 || i == length-1 || i % 4 == 0)) {
                     int bed = water - 1;
                     while (bed >= level-12 && bed >= mMinY && !mRegion.isSolidBlockingBlock(pos(p.first, bed, p.second)))
@@ -284,7 +274,7 @@ void ChunkDecorator::placeWaysideSite(OverworldGeneratorMultinoise& generator) {
                         Point p = shift(shift(center, side, u), front, v);
                         auto const& ground = at(p);
                         bool core = std::abs(u) <= 3 && std::abs(v) <= 3;
-                        if (!open[p.first*16+p.second] || (!core && ground.y > floor+2 && !(mine && v < 0))) {
+                        if (reserved(p, floor-12, floor+20) || !open[p.first*16+p.second] || (!core && ground.y > floor+2 && !(mine && v < 0))) {
                             fits = false;
                             break;
                         }

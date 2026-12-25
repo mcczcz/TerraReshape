@@ -17,19 +17,6 @@ bool isHighlandBiome(std::string_view biomeName) {
     );
 }
 
-bool isLakeVegetation(std::string_view name) {
-    if (!name.starts_with("minecraft:")) return false;
-    name.remove_prefix(sizeof("minecraft:") - 1);
-    static constexpr std::string_view plants[] = {
-        "short_grass", "tallgrass", "tall_grass", "fern", "large_fern", "double_plant", "deadbush",
-        "dandelion", "poppy", "blue_orchid", "allium", "azure_bluet", "oxeye_daisy", "cornflower",
-        "lily_of_the_valley", "sunflower", "lilac", "rose_bush", "peony", "red_flower", "yellow_flower",
-        "pink_petals", "wildflowers", "leaf_litter", "short_dry_grass", "bush", "firefly_bush", "moss_carpet"
-    };
-    return std::ranges::find(plants, name) != std::end(plants) || name.ends_with("_sapling") || name == "sapling"
-        || name.ends_with("_tulip");
-}
-
 [[nodiscard]] ::Block const* findAir() {
     static ::Block const* const air = findBlock("minecraft:air");
     return air;
@@ -248,6 +235,12 @@ void ChunkDecorator::tryGroveTree(uint32_t h, bool companion) {
     int const x = margin + h % span, z = margin + noise::rehash(h, 1) % span;
     if (mVillage && mVillage->excludesTree(x, z)) return;
     auto const& c = col(x, z);
+    // 使用装饰前的林冠覆盖率，避免树木生成顺序影响相邻候选点。
+    int shaded = 0;
+    for (int i = x - 3; i <= x + 3; ++i)
+        for (int j = z - 3; j <= z + 3; ++j) shaded += col(i, j).shaded;
+    float crowding = noise::smoothstep(10, 40, static_cast<float>(shaded));
+    if (noise::hashToUnit(noise::rehash(h, 0xAB91u)) < crowding * (companion ? 1.0f : 0.85f)) return;
     float const timber = treeLineAt(x, z);
     int const slope = groundSlope(x, z);
     // 石缝里的树冠从岩唇上方展开。高山草甸只在林线附近长出少量矮杉。
@@ -444,7 +437,7 @@ bool ChunkDecorator::acceptsRoot(int x, int y, int z) const {
     if (y >= mRegion.getMaxHeight()) return false;
     auto const& b = blockAt(x, y, z);
     return b.isAir() || &b == mPal.shortGrass || &b == mPal.fern || &b == mPal.mossCarpet
-        || isLakeVegetation(b.getTypeName());
+        || groundPlant(b.getTypeName());
 }
 
 // 每段必须落在自己的地表上，并在上一段的高度与它相接。碰到深沟就收根。

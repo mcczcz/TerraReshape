@@ -1,5 +1,6 @@
 #include "WorldGen/Overworld/TerrainBiomes.h"
 #include "WorldGen/Overworld/TerrainBiome.h"
+#include "WorldGen/Overworld/StructureTerrain.h"
 #include "WorldGen/Overworld/SurfaceEcology.h"
 
 #include "Config/ConfigManager.h"
@@ -10,6 +11,8 @@
 #include "ll/api/memory/Hook.h"
 #include "mc/world/level/ILevel.h"
 #include "mc/world/level/biome/Biome.h"
+#include "mc/world/level/biome/MobSpawnerData.h"
+#include "mc/world/level/levelgen/v2/SpawnerData.h"
 #include "mc/world/level/biome/BiomeHashType.h"
 #include "mc/world/level/biome/GetBiomeOptions.h"
 #include "mc/world/level/biome/TargetPoint.h"
@@ -44,6 +47,48 @@ bool hasBiomeStorage(Volume const& volume, size_t count) {
 }
 
 using Kind = TerrainBiome;
+
+// 复用当前行为包栈已解析的生物规则。共享旧生成表条目，新表随原版分类和权重复制。
+// 目标群系已有该物种时尊重其现有规则，避免按相同物种重复加权。
+void inheritSpawns(BiomeRegistry& registry) {
+    auto add = [&](char const* mob, char const* source, std::initializer_list<Kind> targets) {
+        auto* native = registry.lookupByName(std::string("minecraft:") + source);
+        if (!native) return;
+        auto matches = [mob](ActorDefinitionIdentifier const& id) {
+            return id.mNamespace.get() == "minecraft" && id.mIdentifier.get() == mob;
+        };
+        for (Kind k : targets) {
+            auto* dst = registry.lookupByName(std::string("terrareshape:") + biomeNames[static_cast<size_t>(k)]);
+            if (!dst) continue;
+            auto& entries = dst->mMobs.get();
+            auto hasMob = [&](auto const& entry) { return entry && matches(entry->mIdentifier.get()); };
+            if (std::ranges::none_of(entries, hasMob)) {
+                for (auto const& entry : native->mMobs.get())
+                    if (hasMob(entry)) entries.push_back(entry);
+            }
+            auto& pools = dst->mMobsMap.get();
+            for (size_t i = 0; i < pools.size(); ++i) {
+                auto& pool = pools[i];
+                if (std::ranges::any_of(pool.mData, [&](auto const& item) { return matches(item.first.entity.get()); }))
+                    continue;
+                for (auto const& [entry, weight] : native->mMobsMap.get()[i].mData)
+                    if (matches(entry.entity.get())) pool.push(entry, weight);
+            }
+        }
+    };
+    add("axolotl", "lush_caves", {Kind::KarstCavern});
+    add("bee", "meadow", {Kind::VolcanicFoothills});
+    add("fox", "taiga", {Kind::BrokenHills});
+    add("frog", "swampland", {Kind::Tepui, Kind::DolineMeadow, Kind::RiftLake, Kind::CirqueTarn});
+    add("goat", "snowy_slopes", {Kind::AlpineMeadow, Kind::Treeline, Kind::AlpineCrags, Kind::AlpineScree});
+    add("horse", "plains", {Kind::Cuesta, Kind::DrumlinPasture, Kind::FoldedVale});
+    add("magma_cube", "basalt_deltas", {Kind::Caldera});
+    add("rabbit", "desert", {Kind::DrumlinPasture, Kind::BrokenHills, Kind::Plateau, Kind::StoneForest,
+                             Kind::SaltFlat, Kind::Cuesta, Kind::SeaCliffs});
+    add("salmon", "river", {Kind::CirqueTarn, Kind::MoraineLakes, Kind::Fjord, Kind::RiftLake, Kind::OxbowWetland});
+    add("squid", "ocean", {Kind::RockyShore});
+    add("turtle", "beach", {Kind::Atoll, Kind::VolcanicIsle, Kind::SaltMarsh, Kind::RockyShore});
+}
 
 struct World {
     OverworldGeneratorMultinoise& owner;
@@ -358,6 +403,25 @@ public:
             std::string id = i < static_cast<size_t>(Kind::Hills) ? "minecraft:" : "terrareshape:";
             palette[i] = lookup(id + biomeNames[i]);
         }
+        // 群系替身只供结构选址使用。深海、海滩保留各自的原版筛选条件。
+        auto aliases = [&](char const* name, std::initializer_list<Kind> kinds) {
+            auto* vanilla = lookup(std::string("minecraft:") + name);
+            for (auto k : kinds) structureBiomes[static_cast<size_t>(k)] = vanilla;
+        };
+        aliases("plains", {Kind::Floodplain, Kind::DrumlinPasture, Kind::FoldedVale, Kind::Cuesta});
+        aliases("savanna", {Kind::Plateau, Kind::InselbergSavanna});
+        aliases("meadow", {Kind::AlpineMeadow});
+        aliases("taiga", {Kind::Treeline, Kind::Folded, Kind::Alpine});
+        aliases("forest", {Kind::Hills, Kind::BrokenHills});
+        aliases("jungle", {Kind::Karst, Kind::Tepui, Kind::DolineMeadow});
+        aliases("swampland", {Kind::Basin, Kind::OxbowWetland, Kind::SaltMarsh});
+        aliases("deep_ocean", {Kind::AbyssalTrench});
+        aliases("beach", {Kind::DuneCoast});
+        aliases("stone_beach", {Kind::RockyShore});
+        aliases("mesa", {Kind::Butte, Kind::BadlandsGully});
+        aliases("frozen_peaks", {Kind::Glacier});
+        aliases("jagged_peaks", {Kind::AlpineCrags});
+        aliases("stony_peaks", {Kind::AlpineScree});
         if (!missing.empty()) logger.warn(tr("biomes.missing_provinces", missing));
         std::lock_guard lock(gMutex);
         gSources.emplace(factory, this);
@@ -448,7 +512,7 @@ public:
             int y = box.min.y + static_cast<int>(plane % area.mStrideY * scale);
             int z = box.min.z + static_cast<int>(index / area.mStrideX * scale);
             if (q.keepBlended(x, z)) continue;
-            if (auto* b = choose(q.column(x, z), y, *q.config)) biomes[index] = b;
+            if (auto* b = choose(q.column(x, z), y, *q.config, structureQueryActive())) biomes[index] = b;
         }
         return area;
     }
@@ -497,6 +561,7 @@ public:
 
 private:
     std::array<Biome const*, biomeNames.size()> palette{};
+    std::array<Biome const*, biomeNames.size()> structureBiomes{};
 
 
     bool paletteContains(auto matches) const {
@@ -548,7 +613,11 @@ private:
         return getBiomeArea({{x, lo, z}, {x + 4, lo + ((hi - lo) / 4 + 1) * 4, z + 4}}, 4);
     }
 
-    Biome const* choose(Column const& c, int y, Config const& cfg) const {
+    Biome const* choose(Column const& c, int y, Config const& cfg, bool structure = false) const {
+        auto surfaceBiome = [&](size_t i) {
+            if (structure && palette[i] && structureBiomes[i]) return structureBiomes[i];
+            return palette[i];
+        };
         y = (y >> 2) * 4;
         Kind cave = classifyCave(c, y, cfg, world.seed);
         if (cave != Kind::Original) {
@@ -559,12 +628,12 @@ private:
         if (c.height - y > 24) return nullptr;
         auto kind = c.surface;
         if (kind != Kind::Original) {
-            if (auto* b = palette[static_cast<size_t>(kind)]) return b;
+            if (auto* b = surfaceBiome(static_cast<size_t>(kind))) return b;
         }
         if (c.terrain.province != Landform::Vanilla) {
             static_assert(static_cast<size_t>(Kind::Rift) - static_cast<size_t>(Kind::Hills) + 2 == kLandformCount);
             auto const base = static_cast<size_t>(Kind::Hills) + static_cast<size_t>(c.terrain.province) - 1;
-            if (auto* b = palette[base]) return b;
+            if (auto* b = surfaceBiome(base)) return b;
         }
         if (kind == Kind::Original && c.terrain.province == Landform::Vanilla) return nullptr;
         auto fallback = vanillaFallback(c, y);
@@ -695,8 +764,11 @@ BiomeStatus terrainBiomeStatus() {
     return status;
 }
 
+void applyBiomeSpawns(BiomeRegistry& registry) { inheritSpawns(registry); }
+
 bool enableTerrainBiomes() {
     if (!isOverworldMacroHookActive()) return false;
+    registerStructureTerrain();
     if (ClimateSampleHook::hook() != 0) return false;
     if (ClimateCacheHook::hook() != 0) {
         ClimateSampleHook::unhook();
@@ -706,6 +778,7 @@ bool enableTerrainBiomes() {
     return true;
 }
 void disableTerrainBiomes() {
+    unregisterStructureTerrain();
     if (!gEnabled.exchange(false, std::memory_order_acq_rel)) return;
     ClimateCacheHook::unhook();
     ClimateSampleHook::unhook();

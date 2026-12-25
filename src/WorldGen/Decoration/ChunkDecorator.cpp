@@ -67,6 +67,10 @@ void ChunkDecorator::scanGround(int x, int z, ColumnInfo& c) {
         }
         if (mPal.ground.contains(block)) {
             c.valid = true;
+            if (c.y + 1 < mRegion.getMaxHeight()) {
+                auto const& above = blockAt(x, c.y + 1, z);
+                c.planted = !above.isAir() && groundPlant(above.getTypeName());
+            }
             break;
         }
         if (!block.isAir() && name != "minecraft:snow_layer" && !isTreePart(name) && mRegion.isSolidBlockingBlock(pos(x, c.y, z))) {

@@ -412,7 +412,7 @@ LL_TYPE_INSTANCE_HOOK(
     auto const& cfg = config->caves;
     bool const sculptEnabled = config->overworld.enabled && (config->landforms.enabled || config->coast.enabled)
                             && isOverworldMacroHookActive();
-    if (!config->enabled || (!cfg.enabled && !sculptEnabled)) {
+    if (!config->enabled || (!cfg.enabled && !sculptEnabled) || chunkPosNeedsBlending(chunkPos)) {
         return result;
     }
 
@@ -441,8 +441,7 @@ LL_TYPE_INSTANCE_HOOK(
     }
 
     uint64_t carvedInChunk = 0;
-    bool const newTerrain = sculptNoises && !chunkPosNeedsBlending(chunkPos);
-    auto const breach = newTerrain
+    auto const breach = sculptNoises
         ? BreachSite::sample(config, baseBlockX, baseBlockZ, seed, *sculptNoises) : std::nullopt;
 
     for (int gx = 0; gx < kGridX; ++gx) {
@@ -460,14 +459,17 @@ LL_TYPE_INSTANCE_HOOK(
                 }
             }
 
-            if (sculptNoises && surfaceY >= 40) {
+            // 保护河湖床附近的原版密度，深处仍允许地下通道通过。
+            auto const water = binding && binding->noises && config->overworld.enabled && surfaceY >= 40
+                ? plannedWater(config, *binding->noises, wx, wz, seed) : WaterProfile{};
+            if (sculptNoises && surfaceY >= 40 && !water.level) {
                 auto const probe = probeDensitySculpt(config, wx / kStepXZ, wz / kStepXZ, seed, *sculptNoises);
                 if (surfaceY >= 56) sculptSurfaceColumn(col, wx, wz, surfaceY, probe, config, seed, *sculptNoises);
-                if (newTerrain && config->overworld.volumetricTerrain)
+                if (config->overworld.volumetricTerrain)
                     sculptVolumeLandforms(col, wx, wz, surfaceY, probe, config, seed, *sculptNoises);
             }
 
-            if (breach) {
+            if (breach && !water.level) {
                 for (int gy = 0; gy < kGridY; ++gy) {
                     int const y = kMinY + gy * kStepY;
                     if (col[gy] <= 0 || y <= bedrockFloorY || y < breach->hallY - 1.1f * breach->hallHeight) continue;
@@ -504,7 +506,7 @@ LL_TYPE_INSTANCE_HOOK(
                 if (std::min(network->upper.lateral, network->lower.lateral) > 1.3f) network.reset();
             }
             GeologicCaves geology;
-            if (newTerrain && cfg.geology && surfaceY >= 40) {
+            if (sculptNoises && cfg.geology && surfaceY >= 40) {
                 geology = GeologicCaves::sample(config, wx, wz, seed, *sculptNoises);
             }
             bool const hasCaverns = regionMask > 1e-3f && cfg.cavernStrength > 0.0f;
@@ -519,6 +521,7 @@ LL_TYPE_INSTANCE_HOOK(
             float pillarKeep = 0.0f;
             for (int gy = firstLayer; gy < kGridY; ++gy) {
                 int const y = kMinY + gy * kStepY;
+                if (water.level && y >= water.bed - std::max(8, shellBlocks)) break;
                 if ((!entrance && y >= rockCeiling) || (y >= caveCeiling && y >= geology.top)) break;
 
                 // Only carve existing solid rock (never touch already-air cells or weaken ocean floor).

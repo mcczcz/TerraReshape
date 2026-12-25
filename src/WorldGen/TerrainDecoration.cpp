@@ -10,6 +10,7 @@
 #include "WorldGen/Overworld/Hydrology.h"
 #include "WorldGen/Overworld/MacroTerrain.h"
 #include "WorldGen/Overworld/TerrainVolume.h"
+#include "WorldGen/Overworld/MountainGrid.h"
 #include "WorldGen/Overworld/Strongholds.h"
 #include "WorldGen/Overworld/Villages.h"
 #include "ll/api/memory/Hook.h"
@@ -56,16 +57,8 @@ bool paintHighMountains(
     if (heights && std::ranges::none_of(*heights, [](short h) { return h > 240; })) return false;
 
     auto const& cp = chunk.mPosition.get();
-    std::array<BiomeTerrain, 25> grid{};
-    bool high = false;
-    for (int i = 0; i <= 4; ++i) {
-        for (int j = 0; j <= 4; ++j) {
-            auto& t = grid[i * 5 + j];
-            t = probeBiomeTerrain(cfg, cp.x * 4 + i, cp.z * 4 + j, binding.seed, *binding.noises);
-            high |= t.offset >= 1.0f;
-        }
-    }
-    if (!high) return false;
+    MountainGrid grid;
+    if (!grid.sample(cfg, cp, binding, end)) return false;
 
     auto const& pal = palette();
     if (!pal.stone || !pal.air) return false;
@@ -84,13 +77,7 @@ bool paintHighMountains(
     for (int x = 0; x < 16; ++x) {
         for (int z = 0; z < 16; ++z) {
             std::copy_n(&base.at(x, base.bottom, z), lower, &terrain.at(x, base.bottom, z));
-            int const i = (x / 4) * 5 + z / 4;
-            float const fx = (x % 4) * 0.25f, fz = (z % 4) * 0.25f;
-            auto sample = [&](float BiomeTerrain::*field) {
-                return std::lerp(std::lerp(grid[i].*field, grid[i+5].*field, fx),
-                                 std::lerp(grid[i+1].*field, grid[i+6].*field, fx), fz);
-            };
-            int const target = mountainTopY(*cfg, sample(&BiomeTerrain::offset), sample(&BiomeTerrain::mountain), end);
+            int const target = grid.top(*cfg, x, z, end);
             if (target < base.end) continue;
             int y = base.end - 1;
             while (y >= 240 && base.at(x, y, z) == pal.air) --y;
@@ -139,7 +126,8 @@ struct TreePlacementArea {
     bool allows(::IBlockWorldGenAPI const& target, ::BlockPos const& foot) {
         if (foot.y <= target.getMinHeight()) return false;
         if (!region) region.emplace(*view.mLevel, *view.mDimension, view, false, true, false, false);
-        if (generator && villageAt(*region, ChunkPos{foot}).excludesTree(foot.x, foot.z)) return false;
+        if (generator && generator->chunkPosNeedsBlending(ChunkPos{foot})) return true;
+        if (generator && config->overworld.villages && config->overworld.enabled && villageAt(*region, ChunkPos{foot}).excludesTree(foot.x, foot.z)) return false;
         if (!config->decoration.enabled) return true;
         auto const& base = target.getBlock({foot.x, foot.y - 1, foot.z});
         if (palette().barrenTreeBase.contains(base)) return false;
@@ -167,7 +155,7 @@ LL_TYPE_INSTANCE_HOOK(
     auto binding = ctx.find(this);
     if (!binding) binding = core::GeneratorBinding{ctx.latestSeed(core::DimensionKind::Overworld)};
     // 只有多噪声主世界生成器绑定了地形噪声。
-    auto* generator = villages && binding->noises ? static_cast<OverworldGeneratorMultinoise*>(
+    auto* generator = binding->noises ? static_cast<OverworldGeneratorMultinoise*>(
         static_cast<OverworldGenerator*>(this)) : nullptr;
     if (!generator && !config->decoration.enabled) return origin(view);
     TreePlacementArea area{view, *binding, config, generator};
@@ -227,7 +215,7 @@ LL_TYPE_INSTANCE_HOOK(
 ) {
     origin(biome, chunk, region, random);
     auto const config = ConfigManager::getInstance().snapshot();
-    if (!config->enabled) return;
+    if (!config->enabled || chunkPosNeedsBlending(chunk.mPosition.get())) return;
     auto const& ctx     = core::WorldContext::getInstance();
     auto const  binding = ctx.find(this);
     auto const& cp      = chunk.mPosition.get();
@@ -241,14 +229,12 @@ LL_TYPE_INSTANCE_HOOK(
     if (config->decoration.enabled) {
         uint64_t const seed = binding ? binding->seed : ctx.latestSeed(core::DimensionKind::Overworld);
         auto const* noises = binding ? binding->noises : nullptr;
-        if (!chunkPosNeedsBlending(cp)) {
-            auto const breach = noises
-                ? BreachSite::sample(config, cp.x * 16, cp.z * 16, seed, *noises) : std::nullopt;
-            ChunkDecorator decorator{chunk, region, seed, noises, config, village};
-            decorator.run(breach);
-            if (config->overworld.enabled && config->decoration.waysideSites && !breach && binding)
-                decorator.placeWaysideSite(*this);
-        }
+        auto const breach = noises
+            ? BreachSite::sample(config, cp.x * 16, cp.z * 16, seed, *noises) : std::nullopt;
+        ChunkDecorator decorator{chunk, region, seed, noises, config, village};
+        decorator.run(breach);
+        if (config->overworld.enabled && config->decoration.waysideSites && !breach && binding)
+            decorator.placeWaysideSite(*this);
     }
     village->place(region, cp);
 }

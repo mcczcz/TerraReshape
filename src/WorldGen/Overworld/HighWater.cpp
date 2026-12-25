@@ -6,6 +6,7 @@
 #include "mod/Global.h"
 #include "ll/api/memory/Hook.h"
 #include "mc/world/level/levelgen/v1/OverworldGeneratorMultinoise.h"
+#include "mc/world/level/block/BlockProperty.h"
 #include <array>
 #include <cmath>
 
@@ -16,8 +17,22 @@ using TickUpdate = std::function<void(BlockPos const&, Block const&, int)>;
 struct WaterColumn {
     LakeColumn lake;
     RiverStage river;
-    int plannedLevel{}; // 世界坐标采样的水面，干岸为零；边界不依赖邻块是否已生成。
+    WaterProfile profile{};
 };
+
+WaterColumn sampleWater(std::shared_ptr<Config const> const& cfg, OverworldNoises3d const& noises,
+                        int x, int z, uint64_t seed) noexcept {
+    WaterColumn c;
+    if (cfg->decoration.tarnChance > 0) c.lake = lakeAt(cfg, noises, x, z, seed);
+    if (c.lake.wet()) {
+        int level = c.lake.waterLevel(c.lake.channelLevel);
+        c.profile = {level, static_cast<int>(std::floor(c.lake.bottomAt(level)))};
+    } else if (!c.lake.level && cfg->rivers.enabled) {
+        c.river = riverStageAt(cfg, noises, x, z, seed);
+        if (c.river.level) c.profile = {c.river.level, c.river.level - c.river.depth};
+    }
+    return c;
+}
 
 void fillHighWater(TerrainVolume const& volume, ChunkPos const& cp, std::vector<short>* heights,
                    TickUpdate const& tick, std::shared_ptr<Config const> const& cfg, core::GeneratorBinding binding) {
@@ -33,20 +48,14 @@ void fillHighWater(TerrainVolume const& volume, ChunkPos const& cp, std::vector<
     for (int x = -1; x <= 16; ++x) {
         for (int z = -1; z <= 16; ++z) {
             int const wx = cp.x * 16 + x, wz = cp.z * 16 + z;
-            auto& c = col(x, z);
-            c.lake = lakeAt(cfg, *binding.noises, wx, wz, binding.seed);
-            if (c.lake.wet()) {
-                c.plannedLevel = c.lake.waterLevel(c.lake.channelLevel);
-            } else if (!c.lake.level && cfg->rivers.enabled) {
-                c.river = riverStageAt(cfg, *binding.noises, wx, wz, binding.seed);
-                c.plannedLevel = c.river.level;
-            }
+            col(x, z) = sampleWater(cfg, *binding.noises, wx, wz, binding.seed);
         }
     }
 
     for (int x = 0; x < 16; ++x) {
         for (int z = 0; z < 16; ++z) {
-            auto const& [lake, river, plannedLevel] = col(x, z);
+            auto const& [lake, river, profile] = col(x, z);
+            int const plannedLevel = profile.level;
             bool const pool = lake.wet() || river.level > 63;
             bool const lakeRim = !pool && lake.level && lake.bank >= 0.99f;
             if (!pool && !lakeRim) continue;
@@ -54,19 +63,30 @@ void fillHighWater(TerrainVolume const& volume, ChunkPos const& cp, std::vector<
             // 入湖一侧与湖面齐平，外侧逐渐接回受实际地面限制的河水位。
             int const level = lake.level ? lake.waterLevel(oldTop - 1) : std::min(river.level, oldTop - 1);
             if (!lake.level && level <= 63) continue;
+            // 只修补邻列水体能够接触的空隙。保留已有固体、矿脉及封层以下的含水层。
+            auto sealBed = [&](int bedY) {
+                int base = bedY - 2;
+                for (auto [dx, dz] : {std::pair{-1, 0}, {1, 0}, {0, -1}, {0, 1}}) {
+                    auto const& next = col(x + dx, z + dz).profile;
+                    if (next.level > 63) base = std::min(base, next.bed - 1);
+                }
+                for (int y = std::max(volume.bottom, base); y <= bedY; ++y) {
+                    auto& block = volume.at(x, y, z);
+                    if (block == air || block == water || block == flowing
+                        || (block && block->hasProperty(BlockProperty::Liquid))) block = stone;
+                }
+            };
             int top = oldTop;
             if (pool && level < volume.end && level > volume.bottom + 1) {
                 int const bed = std::max(volume.bottom, lake.level ? static_cast<int>(std::floor(lake.bottomAt(level)))
                                                                    : level - river.depth);
-                // 湖底一直封到本湖最深点以下。相邻列深度不同，也不会横向打开洞穴。
-                int const seal = lake.level ? std::max(volume.bottom, level - 24) : bed;
-                for (int y = seal; y <= bed; ++y) volume.at(x, y, z) = stone;
+                sealBed(bed);
                 for (int y = bed + 1; y <= level; ++y) volume.at(x, y, z) = water;
                 for (int y = level + 1; y <= oldTop; ++y) volume.at(x, y, z) = air;
                 if ((!lake.level || lake.channelLevel) && flowing && tick) {
                     bool lip = false;
                     for (auto [dx, dz] : {std::pair{-1, 0}, {1, 0}, {0, -1}, {0, 1}}) {
-                        int const downstream = col(x + dx, z + dz).plannedLevel;
+                        int const downstream = col(x + dx, z + dz).profile.level;
                         lip |= downstream > 0 && downstream < level;
                     }
                     bool const rapid = river.rapids > 0.35f;
@@ -77,8 +97,7 @@ void fillHighWater(TerrainVolume const& volume, ChunkPos const& cp, std::vector<
                 top = level;
             } else if (lakeRim) {
                 int const rim = std::min(volume.end - 1, level + 1);
-                int const base = std::max(volume.bottom, rim - 25);
-                for (int y = base; y <= rim; ++y) volume.at(x, y, z) = stone;
+                sealBed(rim);
                 top = std::max(oldTop, rim);
             }
             if (heights && heights->size() >= 256) (*heights)[z * 16 + x] = static_cast<short>(top + 1);
@@ -106,6 +125,12 @@ LL_TYPE_INSTANCE_HOOK(HighWaterHook, ll::memory::HookPriority::Normal, Overworld
 }
 
 } // namespace
+
+WaterProfile plannedWater(std::shared_ptr<Config const> const& cfg, OverworldNoises3d const& noises,
+                          int x, int z, uint64_t seed) noexcept {
+    auto p = sampleWater(cfg, noises, x, z, seed).profile;
+    return p.level > 63 ? p : WaterProfile{};
+}
 
 bool registerHighWaterHook() { return HighWaterHook::hook() == 0; }
 void unregisterHighWaterHook() { HighWaterHook::unhook(); }

@@ -170,8 +170,12 @@ void ChunkDecorator::placeVegetation(int x, int z) {
         placeWaterPlants(x, z, c);
         return;
     }
-    if (!c.valid || nearBlockedColumn(x, z)) return;
+    if (!c.valid || c.planted || nearBlockedColumn(x, z)) return;
     if (c.y >= snowLineAt(x, z) && c.kind != Kind::Tepui) return;
+    int plants = 0;
+    for (int i = x - 1; i <= x + 1; ++i)
+        for (int j = z - 1; j <= z + 1; ++j) plants += col(i, j).planted;
+    if (plants && hashAt(x, c.y, z, 0xD39Fu) % 8 < static_cast<unsigned>(plants)) return;
     bool const forest = woodland(c);
     // 阴湿的林下岩面长地衣，留出道路与结构周边。
     if (forest && c.shaded && c.climate.wet > 0.38f && exposureAt(x, z) < 0
