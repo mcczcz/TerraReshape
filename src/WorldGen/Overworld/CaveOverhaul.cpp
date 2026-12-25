@@ -432,6 +432,13 @@ LL_TYPE_INSTANCE_HOOK(
     uint64_t const seedPillar  = noise::deriveSeed(seed, 0xCAFE105ull);
     uint64_t const seedNetwork = noise::deriveSeed(seed, 0xCAFE107ull);
     float const networkStrength = std::clamp(cfg.networkStrength, 0.0f, 1.0f);
+    int const firstLayer = (bedrockFloorY - kMinY) / kStepY + 1;
+    std::array<float, kGridY> floorFades{};
+    if (cfg.enabled) {
+        for (int gy = firstLayer; gy < kGridY; ++gy) {
+            floorFades[gy] = noise::smoothstep(bedrockFloorY, bedrockFloorY + 14, kMinY + gy * kStepY);
+        }
+    }
 
     uint64_t carvedInChunk = 0;
     bool const newTerrain = sculptNoises && !chunkPosNeedsBlending(chunkPos);
@@ -476,15 +483,20 @@ LL_TYPE_INSTANCE_HOOK(
                 continue;
             }
 
-            // Regional cavern province gate so giant halls form distinct underground chambers.
-            float const regionRaw  = noise::fbm2D(wx / 320.0, wz / 320.0, seedCRegion, 3, 2.0f, 0.5f);
-            float const regionMask = noise::smoothstep(-0.10f, 0.45f, regionRaw);
-
-            // Deep tectonic fissure ribbons (2D winding cracks stretching vertically through deepslate).
-            float const fissureLine =
-                1.0f - noise::smoothstep(0.0f, 0.085f, std::abs(noise::fbm2D(wx / 240.0, wz / 240.0, seedFissure, 3)));
-            float const fissureZone = noise::smoothstep(0.05f, 0.50f, noise::fbm2D(wx / 520.0, wz / 520.0, seedFMask, 2));
-            float const fissureMask = fissureLine * fissureZone;
+            // 洞厅与通道共用区域噪声。裂隙先判分区，区外无需再求裂隙线。
+            float regionMask = 0.0f;
+            if (cfg.cavernStrength > 0.0f || networkStrength > 0.0f) {
+                float const regionRaw = noise::fbm2D(wx / 320.0, wz / 320.0, seedCRegion, 3);
+                regionMask = noise::smoothstep(-0.10f, 0.45f, regionRaw);
+            }
+            float fissureMask = 0.0f;
+            if (cfg.fissureStrength > 0.0f) {
+                float const zone = noise::smoothstep(0.05f, 0.50f, noise::fbm2D(wx / 520.0, wz / 520.0, seedFMask, 2));
+                if (zone > 1e-3f) {
+                    float const line = std::abs(noise::fbm2D(wx / 240.0, wz / 240.0, seedFissure, 3));
+                    fissureMask = (1.0f - noise::smoothstep(0.0f, 0.085f, line)) * zone;
+                }
+            }
 
             std::optional<CaveNetwork> network;
             if (networkStrength > 0.0f) {
@@ -495,16 +507,19 @@ LL_TYPE_INSTANCE_HOOK(
             if (newTerrain && cfg.geology && surfaceY >= 40) {
                 geology = GeologicCaves::sample(config, wx, wz, seed, *sculptNoises);
             }
-            if (regionMask <= 1e-3f && fissureMask <= 1e-3f && !network && !geology.top) {
+            bool const hasCaverns = regionMask > 1e-3f && cfg.cavernStrength > 0.0f;
+            bool const hasFissures = fissureMask > 1e-3f;
+            if (!hasCaverns && !hasFissures && !network && !geology.top) {
                 continue;
             }
 
             int const rockCeiling = surfaceY - shellBlocks;
             bool const entrance = geology.surfaceEntry && surfaceY >= 68;
-            for (int gy = 0; gy < kGridY; ++gy) {
+            int const caveCeiling = hasCaverns || network ? safeCeilingY : std::min(safeCeilingY, 24);
+            float pillarKeep = 0.0f;
+            for (int gy = firstLayer; gy < kGridY; ++gy) {
                 int const y = kMinY + gy * kStepY;
-                if ((!entrance && y >= rockCeiling) || (y >= safeCeilingY && y >= geology.top)) break;
-                if (y <= bedrockFloorY) continue;
+                if ((!entrance && y >= rockCeiling) || (y >= caveCeiling && y >= geology.top)) break;
 
                 // Only carve existing solid rock (never touch already-air cells or weaken ocean floor).
                 float const origDensity = col[gy];
@@ -513,25 +528,27 @@ LL_TYPE_INSTANCE_HOOK(
                 }
 
                 // Smooth vertical fade near bedrock floor and below surface shell.
-                float const floorFade   = noise::smoothstep(static_cast<float>(bedrockFloorY), static_cast<float>(bedrockFloorY + 14), static_cast<float>(y));
+                float const floorFade   = floorFades[gy];
                 float const ceilingFade = 1.0f - noise::smoothstep(static_cast<float>(safeCeilingY - 16), static_cast<float>(safeCeilingY), static_cast<float>(y));
                 float const vertGate    = floorFade * ceilingFade;
                 float carve = 0.0f;
 
                 // 1. Grand cathedral caverns (anisotropic 3D FBM: wide chambers, vaulted ceilings, organic pillars).
-                if (vertGate > 1e-3f && regionMask > 1e-3f && cfg.cavernStrength > 0.0f) {
+                if (hasCaverns && vertGate > 1e-3f) {
                     float const cav3D = noise::fbm3D(wx / 96.0, y / 44.0, wz / 96.0, seedCavern, 3, 2.05f, 0.5f);
                     float const hall  = noise::smoothstep(0.18f, 0.62f, cav3D);
                     if (hall > 0.0f) {
-                        // Natural rock pillars inside huge caverns so halls feel structural.
-                        float const pillarNoise = noise::perlin2D(wx / 26.0, wz / 26.0, seedPillar);
-                        float const pillarKeep  = 1.0f - 0.85f * noise::smoothstep(0.56f, 0.76f, pillarNoise);
+                        // 石柱系数在 [0.15, 1]，同列首次遇到洞厅时才采样。
+                        if (pillarKeep == 0.0f) {
+                            float const pillarNoise = noise::perlin2D(wx / 26.0, wz / 26.0, seedPillar);
+                            pillarKeep = 1.0f - 0.85f * noise::smoothstep(0.56f, 0.76f, pillarNoise);
+                        }
                         carve += hall * pillarKeep * regionMask * cfg.cavernStrength * 42.0f;
                     }
                 }
 
                 // 2. Deep tectonic fissures (tall narrow chasms in deep underground, Y < 20).
-                if (fissureMask > 1e-3f && cfg.fissureStrength > 0.0f && y < 24) {
+                if (hasFissures && y < 24 && y < safeCeilingY) {
                     float const depthBias = 1.0f - noise::smoothstep(-20.0f, 24.0f, static_cast<float>(y));
                     float const wobble    = noise::perlin3D(wx / 48.0, y / 36.0, wz / 48.0, seedFissure ^ 0x55AAu);
                     float const crack     = noise::smoothstep(-0.15f, 0.45f, fissureMask + wobble * 0.28f);

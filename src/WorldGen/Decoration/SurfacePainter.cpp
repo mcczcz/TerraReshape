@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <initializer_list>
+#include <optional>
 
 namespace terra_reshape::worldgen::decoration {
 
@@ -55,6 +56,26 @@ public:
                    (c.water && (mVolume.at(x, c.y, z) == mPal.water || mVolume.at(x, c.y, z) == mPal.flowing)))) --c.y;
             c.valid = mPal.ground.contains(blockAt(x, c.y, z));
         });
+        // 边界及其锚点覆盖局部网格 [-1, 4]。每个网格点只取一次塑形高度。
+        std::array<std::array<std::optional<float>, 6>, 6> heights{};
+        auto shapedY = [&](int x, int z) {
+            int const qx = x >> 2, qz = z >> 2;
+            float const fx = (x & 3) * 0.25f, fz = (z & 3) * 0.25f;
+            auto at = [&](int i, int j) {
+                auto& h = heights[i + 1][j + 1];
+                if (!h) {
+                    auto const t = probeBiomeTerrain(mConfigPtr, mChunkX * 4 + i, mChunkZ * 4 + j, mSeed, *mNoises);
+                    h = 128.0f * (1.0f + t.offset);
+                }
+                return *h;
+            };
+            auto row = [&](int j) {
+                float const left = at(qx, j);
+                return fx == 0 ? left : noise::lerp(left, at(qx + 1, j), fx);
+            };
+            float const first = row(qz);
+            return fz == 0 ? first : noise::lerp(first, row(qz + 1), fz);
+        };
         // 以边界上的实测高度为锚点，边界两侧共用世界坐标下的塑形高差。
         for (int x = -1; x <= 16; ++x) {
             for (int z = -1; z <= 16; ++z) {
@@ -93,27 +114,27 @@ private:
                 }
                 if (c.y - low < 4) continue;
                 double const wx = mMinX + x, wz = mMinZ + z;
+                float const jointThreshold = 0.45f - 0.24f * c.probe.fracturedRock;
+                float const minThreshold = std::min(0.45f, jointThreshold);
+                float const maxThreshold = std::max(0.45f, jointThreshold);
                 for (int y = std::max(mVolume.bottom, low + 1); y < c.y - 1; ++y) {
                     if (!mPal.rock.contains(blockAt(x, y, z))) continue;
-                    float const n = noise::perlin3D(wx / 6.0, y / 3.0, wz / 6.0, mSeed)
-                                  + 0.5f * noise::perlin3D(wx / 2.5, y / 1.5, wz / 2.5, mSeed ^ 1);
-                    // 破碎区的节理沿岩面跨数格延伸，再以逐块噪声打掉棱角，不把整层挖空。
+                    // 细节噪声最多贡献 0.5，达不到最低剥蚀阈值时省去第二次采样。
+                    float const coarse = noise::perlin3D(wx / 6.0, y / 3.0, wz / 6.0, mSeed);
+                    if (coarse + 0.5f <= minThreshold) continue;
+                    float const n = coarse + 0.5f * noise::perlin3D(wx / 2.5, y / 1.5, wz / 2.5, mSeed ^ 1);
+                    if (n <= minThreshold) continue;
+                    if (n > maxThreshold) {
+                        set(x, y, z, *mPal.air);
+                        continue;
+                    }
+                    // 只有落在节理能改变结果的区间内，才需要求岩面的节理相位。
                     float const joint = c.probe.fracturedRock * noise::smoothstep(0.50f, 0.90f,
                         static_cast<float>(std::cos(y * 0.74 + wx * 0.18 + wz * 0.11)));
                     if (n > 0.45f - 0.24f * joint) set(x, y, z, *mPal.air);
                 }
             }
         }
-    }
-
-    float shapedY(int x, int z) const {
-        int const wx = mMinX + x, wz = mMinZ + z;
-        int const qx = wx >> 2, qz = wz >> 2;
-        float const fx = (wx & 3) * 0.25f, fz = (wz & 3) * 0.25f;
-        auto at = [&](int dx, int dz) {
-            return 128.0f * (1.0f + probeBiomeTerrain(mConfigPtr, qx + dx, qz + dz, mSeed, *mNoises).offset);
-        };
-        return noise::lerp(noise::lerp(at(0, 0), at(1, 0), fx), noise::lerp(at(0, 1), at(1, 1), fx), fz);
     }
 
     void paint(int x, int y, int z, int depth, Block const* block, std::initializer_list<BlockSet const*> allowed) {

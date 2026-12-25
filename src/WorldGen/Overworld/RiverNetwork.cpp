@@ -3,6 +3,7 @@
 #include "Config/Config.h"
 #include "Core/Noise/Noise.h"
 #include <array>
+#include <bit>
 
 namespace terra_reshape::worldgen {
 namespace {
@@ -29,6 +30,11 @@ struct Reach {
 
 constexpr int kSteps = 20;
 constexpr double kValleyLimit = 0.30;
+static_assert(kSteps <= 32);
+
+double bankRadius(float widthScale, bool waterOnly) noexcept {
+    return (waterOnly ? 0.033 : 0.15) * std::max(1.0f, widthScale);
+}
 
 struct AbandonedBend {
     Point apex{}, outward{};
@@ -80,10 +86,14 @@ struct Drainage {
     double spacing{};
     std::array<Node, 32 * 32> nodes{};
 
+    struct Candidate {
+        Cell cell{};
+        uint32_t valleySegments{}, waterSegments{};
+    };
     struct Reaches {
         int chunkX{}, chunkZ{};
         bool ready{};
-        std::array<Cell, 36> cells{};
+        std::array<Candidate, 36> reaches{};
         int count{};
     };
     struct StageEntry {
@@ -105,14 +115,30 @@ struct Drainage {
         list.count = 0;
         double const x0 = cx * 16 / spacing, z0 = cz * 16 / spacing;
         double const x1 = (cx * 16 + 15) / spacing, z1 = (cz * 16 + 15) / spacing;
+        double const valleyLimit = bankRadius(config->rivers.widthScale, false);
         for (int gz = static_cast<int>(std::floor(z0 - 0.70)) - 1; gz <= static_cast<int>(std::floor(z1 + 0.70)) + 1; ++gz) {
             for (int gx = static_cast<int>(std::floor(x0 - 0.70)) - 1; gx <= static_cast<int>(std::floor(x1 + 0.70)) + 1; ++gx) {
                 Cell const c{gx, gz};
                 auto& from = route(c);
                 if (from.outlet == c) continue;
                 buildCurve(from, route(from.outlet));
-                if (x1 >= from.lo.x - kValleyLimit && x0 <= from.hi.x + kValleyLimit &&
-                    z1 >= from.lo.z - kValleyLimit && z0 <= from.hi.z + kValleyLimit) list.cells[list.count++] = c;
+                if (x1 < from.lo.x - kValleyLimit || x0 > from.hi.x + kValleyLimit ||
+                    z1 < from.lo.z - kValleyLimit || z0 > from.hi.z + kValleyLimit) continue;
+
+                // 按区块筛掉整段都在搜索半径外的折线。旧河弯填水仍需搜索整个河谷。
+                double const waterLimit = bankRadius(config->rivers.widthScale, !from.oldBend.level);
+                Candidate candidate{c};
+                for (int i = 0; i < kSteps; ++i) {
+                    auto const a = from.curve[i], b = from.curve[i + 1];
+                    auto intersects = [&](double limit) {
+                        return x1 >= std::min(a.x, b.x) - limit && x0 <= std::max(a.x, b.x) + limit &&
+                               z1 >= std::min(a.z, b.z) - limit && z0 <= std::max(a.z, b.z) + limit;
+                    };
+                    if (!intersects(valleyLimit)) continue;
+                    candidate.valleySegments |= 1u << i;
+                    if (intersects(waterLimit)) candidate.waterSegments |= 1u << i;
+                }
+                if (candidate.valleySegments) list.reaches[list.count++] = candidate;
             }
         }
         return list;
@@ -167,6 +193,8 @@ struct Drainage {
                     float const height = heightAt(p.x, p.z);
                     ridge = std::max(ridge, height - noise::lerp(n.height, d.height, static_cast<float>(t)));
                     crest = std::max(crest, height);
+                    // 候选线已越过允许的最高山脊，后面的采样无法使它重新合格。
+                    if (crest > n.height + 8.0f) break;
                 }
                 double const score = slope / (1.0 + 0.16 * ridge + 0.5 * std::abs(bend - naturalBend));
                 if (crest <= n.height + 8.0f && score > bestScore) {
@@ -209,8 +237,8 @@ struct Drainage {
                                      p.z + across * outward.z + along * outward.x);
             low = std::min(low, y);
             high = std::max(high, y);
+            if (low < 66 || high - low > 8) return {};
         }
-        if (low < 66 || high - low > 8) return {};
         return {p, outward, t, side, radius, static_cast<int>(std::floor(low)) - 1,
                 noise::hashToUnit(noise::rehash(h, 1)) < 0.65f};
     }
@@ -279,11 +307,13 @@ struct ReachPoint {
     float side{1.0f};
 };
 
-ReachPoint closestPoint(Node const& from, double wx, double wz, double limit) noexcept {
+ReachPoint closestPoint(Node const& from, double wx, double wz, double limit, uint32_t segments) noexcept {
     ReachPoint point{limit * limit};
     if (wx < from.lo.x - limit || wx > from.hi.x + limit ||
         wz < from.lo.z - limit || wz > from.hi.z + limit) return point;
-    for (int i = 0; i < kSteps; ++i) {
+    // 从低位到高位遍历，等距时仍优先选择上游线段。
+    for (; segments; segments &= segments - 1) {
+        int const i = std::countr_zero(segments);
         Point const a = from.curve[i], b = from.curve[i + 1];
         double const vx = b.x - a.x, vz = b.z - a.z;
         double const u = std::clamp(((wx - a.x) * vx + (wz - a.z) * vz) / (vx * vx + vz * vz), 0.0, 1.0);
@@ -310,23 +340,29 @@ RiverColumn sampleNetwork(Drainage& graph, int x, int z, float surfaceY, float c
     RiverStage backwater{};
     // 纳入邻格外弯与河岸。先按缓存的包围盒筛选，再求距河心最近的位置。
     for (int index = 0; index < candidates.count; ++index) {
-        Cell const c = candidates.cells[index];
+        auto const& candidate = candidates.reaches[index];
+        uint32_t const segments = stage ? candidate.waterSegments : candidate.valleySegments;
+        if (!segments) continue;
+        Cell const c = candidate.cell;
         auto& from = graph.route(c);
         auto const& to = graph.route(from.outlet);
         // 远距离查询可能已替换节点，候选列表只存坐标。
         if (!from.curveReady) graph.buildCurve(from, to);
         auto const& bend = from.oldBend;
         auto const& rivers = graph.config->rivers;
-        double const bankLimit = (stage && !bend.level ? 0.033 : 0.15) * std::max(1.0f, rivers.widthScale);
-        auto const [distSq, t, along, side] = closestPoint(from, wx, wz, bankLimit);
+        double const bankLimit = bankRadius(rivers.widthScale, stage && !bend.level);
+        auto const [distSq, t, along, side] = closestPoint(from, wx, wz, bankLimit, segments);
         if (distSq >= bankLimit * bankLimit) continue;
         int const area = graph.drainageArea(c, 12);
         float const join = noise::smoothstep(0.74f, 1.0f, t);
-        float const flow = noise::lerp(static_cast<float>(area), static_cast<float>(graph.drainageArea(to.cell, 12)), join);
+        float const flow = join > 0.0f
+            ? noise::lerp(static_cast<float>(area), static_cast<float>(graph.drainageArea(to.cell, 12)), join)
+            : static_cast<float>(area);
         float const steep = noise::lerp(from.reach.steep, to.reach.steep, join);
         float const width = noise::lerp(0.013f, 0.008f, steep) * std::sqrt(flow) * rivers.widthScale;
         float const r = static_cast<float>(std::sqrt(distSq)) / width;
         float const grade = noise::lerp(from.height, to.height, t);
+        if (stage && !bend.level && (grade <= 63.0f || r >= nearest)) continue;
         float gate = coastGate;
         if (stage && grade > 63.0f)
             gate = noise::smootherstep(-0.62f, -0.55f, vanillaOffsetAt(*graph.noises, x, z));
